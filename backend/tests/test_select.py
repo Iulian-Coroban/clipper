@@ -518,7 +518,45 @@ def test_normalize_clip_dedupes_hashtags_case_insensitive() -> None:
 
     normalized = select._normalize_clip(clip)
 
-    assert normalized["hashtags"] == ["#Poligraf", "#selly", "#Nou"]
+    assert normalized["hashtags"] == ["#poligraf", "#selly", "#nou"]
+
+
+def test_normalize_hashtag_lowercases_strips_diacritics_and_spaces() -> None:
+    assert select._normalize_hashtag("#Bunicuță") == "#bunicuta"
+    assert select._normalize_hashtag("Țânțar Mare") == "#tantarmare"
+    assert select._normalize_hashtag("  #Șef  ") == "#sef"
+
+
+def test_normalize_hashtag_empty_after_normalization_becomes_empty_string() -> None:
+    assert select._normalize_hashtag("   ") == ""
+    assert select._normalize_hashtag("#") == ""
+
+
+def test_normalize_clip_drops_hashtags_that_become_empty() -> None:
+    clip = _valid_clip(["S1"])
+    clip["hashtags"] = ["#poligraf", "   ", "#"]
+
+    normalized = select._normalize_clip(clip)
+
+    assert normalized["hashtags"] == ["#poligraf"]
+
+
+def test_normalize_clip_dedupes_hashtags_that_differ_only_by_diacritics() -> None:
+    clip = _valid_clip(["S1"])
+    clip["hashtags"] = ["#Șef", "#sef", "#SEF"]
+
+    normalized = select._normalize_clip(clip)
+
+    assert normalized["hashtags"] == ["#sef"]
+
+
+def test_normalize_clip_keeps_fewer_than_four_hashtags_without_inventing() -> None:
+    clip = _valid_clip(["S1"])
+    clip["hashtags"] = ["#poligraf", "#budinca"]
+
+    normalized = select._normalize_clip(clip)
+
+    assert normalized["hashtags"] == ["#poligraf", "#budinca"]
 
 
 def test_normalize_clip_rescales_score_above_one() -> None:

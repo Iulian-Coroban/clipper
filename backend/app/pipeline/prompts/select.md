@@ -38,7 +38,12 @@ Evită clipuri care:
 
 - `hook`: maxim 8 cuvinte, o singură propoziție, fără punct la final
 - `caption`: maximum 150 de caractere
-- `hashtags`: 3–6 hashtag-uri **unice** (nu repeta același hashtag), cu `#`, fără diacritice
+- `hashtags`: 4–5 hashtag-uri **unice** (nu repeta același hashtag), cu `#`, fără diacritice.
+  1–2 generale despre show (ex. `#poligraf`, `#detectordeminciuni`) și 2–3
+  **specifice momentului**: subiectul întrebării sau al răspunsului (ex.
+  `#budinca`, `#codrin`) și, dacă apare clar în transcript, numele
+  invitatului. Fără hashtag-uri vagi, care s-ar potrivi oricărui clip
+  (`#interviu`, `#podcast`, `#romania`, `#youtube`).
 - `reason`: o propoziție care explică de ce funcționează clipul
 - `score`: un număr între 0 și 1 — niciodată pe scara 0–10. Scală: 0,8–1 =
   moment excelent, pe care l-ai posta sigur; 0,5–0,7 = bun; sub 0,5 = slab.
