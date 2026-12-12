@@ -1,1 +1,0 @@
-{"root":["./src/api.ts","./src/main.tsx","./src/components/ClipCard.tsx","./src/components/ClipEditor.tsx","./src/components/StepProgress.tsx","./src/pages/Job.tsx","./src/pages/Processing.tsx","./src/pages/Results.tsx","./src/pages/Upload.tsx"],"version":"5.9.3"}
