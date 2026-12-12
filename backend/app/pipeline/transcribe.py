@@ -52,7 +52,6 @@ AUDIO_NAME = "audio.wav"
 TRANSCRIPT_NAME = "transcript.json"
 
 LANGUAGE = "ro"
-BATCH_SIZE = 4  # GTX 1650 cu 4 GB VRAM; pe un GPU mare se poate urca la 16.
 SAMPLE_RATE = 16000  # whisperx.load_audio întoarce mereu mono 16 kHz
 DEFAULT_SPEAKER = "SPK_0"
 
@@ -237,24 +236,35 @@ def run(
         audio = whisperx.load_audio(str(audio_path))
     duration = len(audio) / SAMPLE_RATE
 
+    use_cpu_threads = device == "cpu" and settings.whisper_threads > 0
+
     estimated_s = duration / eta.transcribe_speed(settings)
     with ProgressTicker(on_progress, estimated_s, interval=PROGRESS_INTERVAL_S) as ticker:
         with _timed(f"load_model ({settings.whisper_model}, {settings.whisper_compute_type})"):
+            model_kwargs: dict[str, Any] = {}
+            if use_cpu_threads:
+                model_kwargs["threads"] = settings.whisper_threads
             model = whisperx.load_model(
                 settings.whisper_model,
                 device,
                 compute_type=settings.whisper_compute_type,
                 language=LANGUAGE,
+                **model_kwargs,
             )
         with _timed("transcriere"):
             result = model.transcribe(
                 audio,
-                batch_size=BATCH_SIZE,
+                batch_size=settings.whisper_batch_size,
                 language=LANGUAGE,
                 **_progress_kwargs(model.transcribe, ticker, TRANSCRIBE_SHARE),
             )
         del model
         _free_gpu()
+
+        if use_cpu_threads:
+            import torch
+
+            torch.set_num_threads(settings.whisper_threads)
 
         with _timed("load_align_model"):
             align_model, align_meta = load_align_model(whisperx, device)
