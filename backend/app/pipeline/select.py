@@ -17,12 +17,23 @@ Episoade sub 25 de minute: un singur apel. Episoade mai lungi: bucăți de
 apel final de ranking care păstrează top settings.max_clips fără suprapuneri.
 
 Validare: toate ID-urile de segmente dintr-un clip trebuie să existe și să
-fie consecutive. Dacă nu, se încearcă o singură reîncercare (cu eroarea
-trimisă înapoi lui Claude ca tool_result de eroare); clipurile încă
-invalide după reîncercare sunt aruncate, nu tot jobul.
+fie consecutive, iar durata reală (calculată din start/end-ul segmentelor,
+nu din ce raportează modelul) nu trebuie să treacă de SELECT_MAX_S. Dacă
+una din astea nu e respectată, se încearcă o singură reîncercare (cu eroarea
+trimisă înapoi lui Claude ca tool_result de eroare). După reîncercare:
+clipurile încă invalide pe ID-uri sunt aruncate; clipurile încă prea lungi
+sunt **păstrate** (doar se loghează un warning) — o durată puțin peste
+limită e mai bună decât un clip pierdut.
 
 Normalizare (vezi _normalize_clip): hashtag-uri duplicate eliminate, score
 >1 reinterpretat ca scală 0-10, hook prea lung doar loghează un warning.
+
+Reproductibilitate: API-ul/SDK-ul `anthropic` (2.20.0) NU mai expune deloc
+`temperature`/`top_p`/`top_k` pentru claude-haiku-5-5 — parametrul a fost
+eliminat din semnătura SDK-ului, iar serverul respinge explicit cu 400
+("Extra inputs are not permitted") dacă e trimis prin extra_body. Nu există
+niciun control de sampling expus pentru acest model; rulările nu sunt
+garantat identice între ele (vezi și docs/AI_USAGE.md).
 
 Dacă selection.json există deja și force=False, pasul este sărit.
 """
@@ -54,6 +65,7 @@ CANDIDATES_PER_CHUNK_HINT = "Propune 4-6 candidați din acest fragment."
 
 SEGMENT_ID_RE = re.compile(r"^S(\d+)$")
 HOOK_MAX_WORDS = 8
+SELECT_MAX_S = 35.0
 
 # USD per 1M tokeni (input, output) — pentru raportul de cost din selection_stats.json.
 # Singurul loc din proiect unde ținem prețurile: completează aici pe măsură ce
@@ -88,8 +100,20 @@ SUBMIT_CLIPS_TOOL = {
                         },
                         "reason": {"type": "string"},
                         "score": {"type": "number", "minimum": 0, "maximum": 1},
+                        "estimated_duration_s": {
+                            "type": "number",
+                            "description": "Suma duratelor segmentelor alese, în secunde — calculeaz-o din timpii din paranteze.",
+                        },
                     },
-                    "required": ["segments", "hook", "caption", "hashtags", "reason", "score"],
+                    "required": [
+                        "segments",
+                        "hook",
+                        "caption",
+                        "hashtags",
+                        "reason",
+                        "score",
+                        "estimated_duration_s",
+                    ],
                 },
             }
         },
@@ -119,7 +143,7 @@ def run(job_dir: Path, settings: Settings, force: bool = False) -> None:
         return
 
     segments = read_json(job_dir / "segments.json", Segments).segments
-    valid_ids = {s.id for s in segments}
+    segment_by_id = {s.id: s for s in segments}
 
     client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
     calls: list[CallStat] = []
@@ -127,7 +151,7 @@ def run(job_dir: Path, settings: Settings, force: bool = False) -> None:
     chunks = _make_chunks(segments)
     if len(chunks) <= 1:
         clips = _select_from_chunk(
-            client, settings, segments, valid_ids, calls, candidate_hint=None
+            client, settings, segments, segment_by_id, calls, candidate_hint=None
         )
     else:
         candidates: list[SelectedClip] = []
@@ -137,12 +161,12 @@ def run(job_dir: Path, settings: Settings, force: bool = False) -> None:
                     client,
                     settings,
                     chunk,
-                    valid_ids,
+                    segment_by_id,
                     calls,
                     candidate_hint=CANDIDATES_PER_CHUNK_HINT,
                 )
             )
-        clips = _rank_candidates(client, settings, candidates, valid_ids, calls)
+        clips = _rank_candidates(client, settings, candidates, segment_by_id, calls)
 
     clips = clips[: settings.max_clips]
     write_json(out_path, Selection(clips=clips))
@@ -176,7 +200,7 @@ def _select_from_chunk(
     client: anthropic.Anthropic,
     settings: Settings,
     chunk: list[Segment],
-    valid_ids: set[str],
+    segment_by_id: dict[str, Segment],
     calls: list[CallStat],
     candidate_hint: str | None,
 ) -> list[SelectedClip]:
@@ -188,7 +212,7 @@ def _select_from_chunk(
     response = _call_claude(client, settings.claude_model, messages, calls)
     tool_block = _find_tool_use(response)
     raw_clips = [_normalize_clip(c) for c in _raw_clips_from(tool_block)]
-    valid_clips, invalid_clips = _split_valid_invalid(raw_clips, valid_ids)
+    valid_clips, invalid_clips = _split_valid_invalid(raw_clips, segment_by_id)
 
     if invalid_clips:
         messages.append({"role": "assistant", "content": response.content})
@@ -208,8 +232,9 @@ def _select_from_chunk(
         retry_response = _call_claude(client, settings.claude_model, messages, calls)
         retry_block = _find_tool_use(retry_response)
         retry_raw_clips = [_normalize_clip(c) for c in _raw_clips_from(retry_block)]
-        retry_valid, _retry_still_invalid = _split_valid_invalid(retry_raw_clips, valid_ids)
+        retry_valid, retry_still_invalid = _split_valid_invalid(retry_raw_clips, segment_by_id)
         valid_clips = valid_clips + retry_valid
+        valid_clips = valid_clips + _keep_duration_only_failures(retry_still_invalid)
 
     return [SelectedClip.model_validate(c) for c in valid_clips]
 
@@ -218,7 +243,7 @@ def _rank_candidates(
     client: anthropic.Anthropic,
     settings: Settings,
     candidates: list[SelectedClip],
-    valid_ids: set[str],
+    segment_by_id: dict[str, Segment],
     calls: list[CallStat],
 ) -> list[SelectedClip]:
     if not candidates:
@@ -229,8 +254,20 @@ def _rank_candidates(
     response = _call_claude(client, settings.claude_model, messages, calls)
     tool_block = _find_tool_use(response)
     raw_clips = [_normalize_clip(c) for c in _raw_clips_from(tool_block)]
-    valid_clips, _invalid = _split_valid_invalid(raw_clips, valid_ids)
+    valid_clips, invalid_clips = _split_valid_invalid(raw_clips, segment_by_id)
+    valid_clips = valid_clips + _keep_duration_only_failures(invalid_clips)
     return [SelectedClip.model_validate(c) for c in valid_clips]
+
+
+def _keep_duration_only_failures(invalid_clips: list[tuple[dict, str, bool]]) -> list[dict]:
+    """Clipurile încă invalide doar din cauza duratei sunt păstrate (cu warning),
+    nu aruncate — un clip puțin peste limită e mai util decât niciun clip."""
+    kept: list[dict] = []
+    for clip, error, duration_issue in invalid_clips:
+        if duration_issue:
+            logger.warning("clip păstrat peste SELECT_MAX_S după reîncercare: %s", error)
+            kept.append(clip)
+    return kept
 
 
 def _build_prompt(chunk: list[Segment]) -> str:
@@ -260,7 +297,8 @@ def _build_ranking_prompt(candidates: list[SelectedClip], max_clips: int) -> str
 
 def _format_segments(segments: list[Segment]) -> str:
     lines = [
-        f"[{s.id}] ({_fmt_time(s.start)}–{_fmt_time(s.end)}) {s.speaker or 'SPK_?'}: {s.text}"
+        f"[{s.id}] ({_fmt_time(s.start)}–{_fmt_time(s.end)}, {s.end - s.start:.0f}s) "
+        f"{s.speaker or 'SPK_?'}: {s.text}"
         for s in segments
     ]
     return "\n".join(lines)
@@ -362,32 +400,47 @@ def _normalize_clip(clip: dict) -> dict:
 
 
 def _split_valid_invalid(
-    raw_clips: list[dict], valid_ids: set[str]
-) -> tuple[list[dict], list[tuple[dict, str]]]:
+    raw_clips: list[dict], segment_by_id: dict[str, Segment]
+) -> tuple[list[dict], list[tuple[dict, str, bool]]]:
     valid: list[dict] = []
-    invalid: list[tuple[dict, str]] = []
+    invalid: list[tuple[dict, str, bool]] = []
     for clip in raw_clips:
-        error = _validate_clip(clip, valid_ids)
+        error, duration_issue = _validate_clip(clip, segment_by_id)
         if error is None:
             valid.append(clip)
         else:
-            invalid.append((clip, error))
+            invalid.append((clip, error, duration_issue))
     return valid, invalid
 
 
-def _validate_clip(clip: dict, valid_ids: set[str]) -> str | None:
+def _validate_clip(clip: dict, segment_by_id: dict[str, Segment]) -> tuple[str | None, bool]:
+    """Returnează (eroare, e_doar_problema_de_durată). eroare=None -> clip valid."""
     segment_ids = clip.get("segments", [])
     if not segment_ids:
-        return "clipul nu are segmente"
+        return "clipul nu are segmente", False
 
-    unknown = [sid for sid in segment_ids if sid not in valid_ids]
+    unknown = [sid for sid in segment_ids if sid not in segment_by_id]
     if unknown:
-        return f"ID-uri necunoscute: {', '.join(unknown)}"
+        return f"ID-uri necunoscute: {', '.join(unknown)}", False
 
     if not _is_consecutive(segment_ids):
-        return f"ID-uri neconsecutive: {', '.join(segment_ids)}"
+        return f"ID-uri neconsecutive: {', '.join(segment_ids)}", False
 
-    return None
+    duration = _clip_duration(segment_ids, segment_by_id)
+    if duration > SELECT_MAX_S:
+        message = (
+            f"are {duration:.0f}s; alege mai puține segmente consecutive, astfel încât să "
+            f"rămână doar întrebarea, răspunsul și reacția, sub {SELECT_MAX_S:.0f}s."
+        )
+        return message, True
+
+    return None, False
+
+
+def _clip_duration(segment_ids: list[str], segment_by_id: dict[str, Segment]) -> float:
+    first = segment_by_id[segment_ids[0]]
+    last = segment_by_id[segment_ids[-1]]
+    return last.end - first.start
 
 
 def _is_consecutive(segment_ids: list[str]) -> bool:
@@ -400,9 +453,9 @@ def _is_consecutive(segment_ids: list[str]) -> bool:
     return all(b - a == 1 for a, b in itertools.pairwise(numbers))
 
 
-def _format_retry_error(invalid_clips: list[tuple[dict, str]]) -> str:
+def _format_retry_error(invalid_clips: list[tuple[dict, str, bool]]) -> str:
     lines = ["Următoarele clipuri au erori și trebuie corectate sau eliminate:"]
-    for clip, error in invalid_clips:
+    for clip, error, _duration_issue in invalid_clips:
         lines.append(f"- segments={clip.get('segments')}: {error}")
     return "\n".join(lines)
 

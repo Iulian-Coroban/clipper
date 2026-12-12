@@ -62,16 +62,20 @@ def _valid_clip(segments: list[str]) -> dict:
         "hashtags": ["#podcast", "#romania"],
         "reason": "E un moment bun.",
         "score": 0.8,
+        "estimated_duration_s": 10,
     }
+
+
+def _segment_by_id(segs: list[Segment]) -> dict[str, Segment]:
+    return {s.id: s for s in segs}
 
 
 def test_valid_response_no_retry() -> None:
     segs = _segments()
-    valid_ids = {s.id for s in segs}
     client = FakeClient([_fake_response([_valid_clip(["S1", "S2"])])])
 
     result = select._select_from_chunk(
-        client, _settings(), segs, valid_ids, [], candidate_hint=None
+        client, _settings(), segs, _segment_by_id(segs), [], candidate_hint=None
     )
 
     assert len(result) == 1
@@ -80,28 +84,29 @@ def test_valid_response_no_retry() -> None:
 
 
 def test_validate_clip_unknown_id() -> None:
-    valid_ids = {"S1", "S2", "S3"}
-    error = select._validate_clip(_valid_clip(["S99"]), valid_ids)
+    error, duration_issue = select._validate_clip(_valid_clip(["S99"]), _segment_by_id(_segments()))
     assert error is not None
     assert "necunoscute" in error
+    assert duration_issue is False
 
 
 def test_validate_clip_non_consecutive_ids() -> None:
-    valid_ids = {"S1", "S2", "S3"}
-    error = select._validate_clip(_valid_clip(["S1", "S3"]), valid_ids)
+    error, duration_issue = select._validate_clip(
+        _valid_clip(["S1", "S3"]), _segment_by_id(_segments())
+    )
     assert error is not None
     assert "neconsecutive" in error
+    assert duration_issue is False
 
 
 def test_retry_succeeds_after_invalid_response() -> None:
     segs = _segments()
-    valid_ids = {s.id for s in segs}
     bad_response = _fake_response([_valid_clip(["S99"])])
     good_response = _fake_response([_valid_clip(["S1", "S2"])], block_id="tool_2")
     client = FakeClient([bad_response, good_response])
 
     result = select._select_from_chunk(
-        client, _settings(), segs, valid_ids, [], candidate_hint=None
+        client, _settings(), segs, _segment_by_id(segs), [], candidate_hint=None
     )
 
     assert len(client.messages.calls) == 2
@@ -111,13 +116,12 @@ def test_retry_succeeds_after_invalid_response() -> None:
 
 def test_retry_fails_clip_is_dropped() -> None:
     segs = _segments()
-    valid_ids = {s.id for s in segs}
     bad_response = _fake_response([_valid_clip(["S99"])])
     still_bad_response = _fake_response([_valid_clip(["S98"])], block_id="tool_2")
     client = FakeClient([bad_response, still_bad_response])
 
     result = select._select_from_chunk(
-        client, _settings(), segs, valid_ids, [], candidate_hint=None
+        client, _settings(), segs, _segment_by_id(segs), [], candidate_hint=None
     )
 
     assert len(client.messages.calls) == 2
@@ -223,16 +227,77 @@ def test_raw_clips_from_filters_non_dict_entries(caplog) -> None:
 
 def test_select_from_chunk_skips_malformed_clip_entries() -> None:
     segs = _segments()
-    valid_ids = {s.id for s in segs}
     malformed_response = _fake_response(["un string in loc de obiect", _valid_clip(["S1", "S2"])])
     client = FakeClient([malformed_response])
 
     result = select._select_from_chunk(
-        client, _settings(), segs, valid_ids, [], candidate_hint=None
+        client, _settings(), segs, _segment_by_id(segs), [], candidate_hint=None
     )
 
     assert len(result) == 1
     assert result[0].segments == ["S1", "S2"]
+
+
+def _long_segments() -> list[Segment]:
+    return [
+        Segment(
+            id=f"S{i}",
+            start=float((i - 1) * 10),
+            end=float((i - 1) * 10 + 9),
+            speaker="SPK_0",
+            text=str(i),
+        )
+        for i in range(1, 6)
+    ]
+
+
+def test_format_segments_includes_duration() -> None:
+    text = select._format_segments(_segments())
+    assert "[S1] (00:00–00:02, 2s)" in text
+
+
+def test_validate_clip_too_long_is_duration_issue() -> None:
+    segs = _long_segments()
+    error, duration_issue = select._validate_clip(
+        _valid_clip(["S1", "S2", "S3", "S4"]), _segment_by_id(segs)
+    )
+    assert error is not None
+    assert duration_issue is True
+    assert "35" in error
+
+
+def test_too_long_clip_triggers_retry_and_shrinks() -> None:
+    segs = _long_segments()
+    too_long_response = _fake_response([_valid_clip(["S1", "S2", "S3", "S4"])])  # 39s > 35s
+    fixed_response = _fake_response([_valid_clip(["S1", "S2", "S3"])], block_id="tool_2")  # 29s
+    client = FakeClient([too_long_response, fixed_response])
+
+    result = select._select_from_chunk(
+        client, _settings(), segs, _segment_by_id(segs), [], candidate_hint=None
+    )
+
+    assert len(client.messages.calls) == 2
+    assert len(result) == 1
+    assert result[0].segments == ["S1", "S2", "S3"]
+
+
+def test_still_too_long_after_retry_is_kept_with_warning(caplog) -> None:
+    segs = _long_segments()
+    too_long_response = _fake_response([_valid_clip(["S1", "S2", "S3", "S4"])])
+    still_too_long_response = _fake_response(
+        [_valid_clip(["S1", "S2", "S3", "S4"])], block_id="tool_2"
+    )
+    client = FakeClient([too_long_response, still_too_long_response])
+
+    with caplog.at_level("WARNING"):
+        result = select._select_from_chunk(
+            client, _settings(), segs, _segment_by_id(segs), [], candidate_hint=None
+        )
+
+    assert len(client.messages.calls) == 2
+    assert len(result) == 1
+    assert result[0].segments == ["S1", "S2", "S3", "S4"]
+    assert any("SELECT_MAX_S" in r.message for r in caplog.records)
 
 
 def test_estimate_cost_is_none_for_unknown_model() -> None:

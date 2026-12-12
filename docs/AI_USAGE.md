@@ -28,6 +28,18 @@ ce date, și ce părți din proiect au fost generate sau asistate de AI.
 - **Reîncadrarea video** (MediaPipe) și **transcrierea** (WhisperX) nu folosesc Claude — sunt modele specializate, rulate local.
 - **Textele generate de Claude sunt etichetate în interfață** (ex. un indicator vizual pe `ClipCard`/`caption` care arată că hook-ul, descrierea și hashtag-urile au fost propuse de AI), ca utilizatorul să știe ce a scris un om și ce a generat modelul.
 
+## Reproductibilitate (select.py)
+
+Am încercat să fixăm `temperature=0` la toate apelurile, pentru rulări
+reproductibile. **Nu e posibil pentru `claude-haiku-5-5`**: SDK-ul `anthropic`
+(2.20.0) nu mai are deloc `temperature`/`top_p`/`top_k` în semnătura
+`messages.create()`, iar trimiterea lor manuală (`extra_body`) e respinsă de
+server cu `400 — Extra inputs are not permitted`. Această generație de
+modele Claude nu expune niciun control de sampling prin API. În consecință,
+două rulări ale pipeline-ului pe același transcript pot alege clipuri
+diferite — am verificat empiric asta (vezi notele din `select.py` și
+rularea „v3 de două ori” din istoricul echipei).
+
 ## Pe module (de completat de fiecare)
 
 | Modul | Bibliotecă / model | Date folosite | Generat/asistat de AI | Observații |
