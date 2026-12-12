@@ -4,10 +4,14 @@ Worker RQ care consumă joburi din Redis și rulează pipeline-ul
 
 Responsabil: Persoana 3 (produs).
 
-Progres: pondere pe pași, nu procent egal — transcribe și render durează
-cel mai mult (transcribe 40%, render 30%, restul celor 6 pași câte 5%).
+Progres: pondere pe pași, nu procent egal. Primele 5% = jobul a fost preluat;
+apoi ingest 5–15% (re-encodarea unui episod 4K durează minute), transcribe 40%,
+render 20%, restul celor 5 pași câte 5%. Ponderile vin din timpii măsurați pe
+ep1 (20 min, 4K AV1): ingest ~5 min, transcribe ~8 min, render ~4 s/clip.
 `on_step` e apelat ÎNAINTE de fiecare pas, deci progresul reflectă câtă
-muncă s-a terminat deja.
+muncă s-a terminat deja; în interiorul pașilor care raportează progres
+(azi: ingest), `on_progress` mută bara în intervalul pasului, cu cel mult o
+scriere în DB pe secundă.
 
 Pornire: `python -m app.worker` (vezi docker-compose.yml, serviciul `worker`).
 """
@@ -16,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from pathlib import Path
 
 from redis import Redis
@@ -30,19 +35,23 @@ from app.schemas import Clips, read_json
 
 logger = logging.getLogger(__name__)
 
+PROGRESS_START = 5.0  # jobul a fost preluat de worker
+
 STEP_WEIGHTS: dict[str, float] = {
-    "ingest": 5,
+    "ingest": 10,
     "transcribe": 40,
     "segment": 5,
     "select": 5,
     "refine": 5,
     "reframe": 5,
     "subtitles": 5,
-    "render": 30,
+    "render": 20,
 }
 
+PROGRESS_MIN_INTERVAL_S = 1.0  # cel mult o scriere de progres în DB pe secundă
+
 _PROGRESS_BEFORE: dict[str, float] = {}
-_acc = 0.0
+_acc = PROGRESS_START
 for _step in STEPS:
     _PROGRESS_BEFORE[_step] = _acc
     _acc += STEP_WEIGHTS[_step]
@@ -67,6 +76,31 @@ def _on_step(job_id: str):
     return _callback
 
 
+def step_progress(step: str, fraction: float) -> float:
+    """Procentul din bară pentru `fraction` (0–1) din pasul `step`."""
+    start = _PROGRESS_BEFORE.get(step, 0.0)
+    fraction = min(max(fraction, 0.0), 1.0)
+    return round(start + STEP_WEIGHTS.get(step, 0.0) * fraction, 1)
+
+
+def _on_progress(job_id: str, clock=time.monotonic):
+    last_write: float | None = None
+    last_value: float | None = None
+
+    def _callback(step: str, fraction: float) -> None:
+        nonlocal last_write, last_value
+        value = step_progress(step, fraction)
+        now = clock()
+        if value == last_value:
+            return
+        if last_write is not None and now - last_write < PROGRESS_MIN_INTERVAL_S:
+            return
+        _update_job(job_id, progress=value)
+        last_write, last_value = now, value
+
+    return _callback
+
+
 def process_job(job_id: str) -> None:
     settings = get_settings()
 
@@ -85,7 +119,13 @@ def process_job(job_id: str) -> None:
     from_step = "segment" if mode == "transcript" else None
 
     try:
-        run_pipeline(job_dir, settings, from_step=from_step, on_step=_on_step(job_id))
+        run_pipeline(
+            job_dir,
+            settings,
+            from_step=from_step,
+            on_step=_on_step(job_id),
+            on_progress=_on_progress(job_id),
+        )
     except Exception as exc:
         logger.exception("job %s a eșuat", job_id)
         # clips.json poate exista deja (refine a mers) chiar dacă un pas de

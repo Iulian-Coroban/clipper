@@ -224,17 +224,16 @@ def test_falls_back_to_libx264_when_nvenc_fails(
     _make_video(job_dir / "input.mp4", codec="libvpx-vp9", duration=1)
 
     encoders: list[str] = []
-    real_run = subprocess.run
+    real_encode = ingest.run_ffmpeg_with_progress
 
-    def fake_run(cmd, *args, **kwargs):
+    def fake_encode(cmd, *args, **kwargs):
         if "h264_nvenc" in cmd:
             encoders.append("h264_nvenc")
             raise subprocess.CalledProcessError(1, cmd, stderr="No NVENC capable devices found")
-        if "libx264" in cmd:
-            encoders.append("libx264")
-        return real_run(cmd, *args, **kwargs)
+        encoders.append("libx264")
+        return real_encode(cmd, *args, **kwargs)
 
-    monkeypatch.setattr(ingest.subprocess, "run", fake_run)
+    monkeypatch.setattr(ingest, "run_ffmpeg_with_progress", fake_encode)
 
     ingest.run(job_dir, settings)
 
@@ -248,14 +247,11 @@ def test_all_encoders_fail_keeps_original(
     job_dir: Path, settings: Settings, monkeypatch
 ) -> None:
     _make_video(job_dir / "input.mp4", codec="libvpx-vp9", duration=1)
-    real_run = subprocess.run
 
-    def fake_run(cmd, *args, **kwargs):
-        if "h264_nvenc" in cmd or "libx264" in cmd:
-            raise subprocess.CalledProcessError(1, cmd, stderr="boom")
-        return real_run(cmd, *args, **kwargs)
+    def fake_encode(cmd, *args, **kwargs):
+        raise subprocess.CalledProcessError(1, cmd, stderr="boom")
 
-    monkeypatch.setattr(ingest.subprocess, "run", fake_run)
+    monkeypatch.setattr(ingest, "run_ffmpeg_with_progress", fake_encode)
 
     with pytest.raises(ingest.IngestError, match="Normalizarea"):
         ingest.run(job_dir, settings)
@@ -364,20 +360,20 @@ def test_incomplete_nvenc_output_falls_back_to_x264(
     job_dir: Path, settings: Settings, monkeypatch
 ) -> None:
     _make_video(job_dir / "input.mp4", codec="libvpx-vp9", duration=2)
-    real_run = subprocess.run
+    real_encode = ingest.run_ffmpeg_with_progress
     encoders: list[str] = []
 
-    def fake_run(cmd, *args, **kwargs):
+    def fake_encode(cmd, *args, **kwargs):
         if "h264_nvenc" in cmd:
             # „reușește”, dar scrie doar 0,3 s — ca un fișier stricat de o scriere paralelă
             encoders.append("h264_nvenc")
             i = cmd.index("h264_nvenc")
             cmd = cmd[:i] + ["libx264", "-t", "0.3"] + cmd[i + 1 :]
-        elif "libx264" in cmd:
+        else:
             encoders.append("libx264")
-        return real_run(cmd, *args, **kwargs)
+        return real_encode(cmd, *args, **kwargs)
 
-    monkeypatch.setattr(ingest.subprocess, "run", fake_run)
+    monkeypatch.setattr(ingest, "run_ffmpeg_with_progress", fake_encode)
     ingest.run(job_dir, settings)
 
     assert encoders == ["h264_nvenc", "libx264"]
@@ -403,3 +399,129 @@ def test_audio_is_extracted_from_original(
 
     audio_cmd = next(c for c in calls if "pcm_s16le" in c)
     assert audio_cmd[audio_cmd.index("-i") + 1] == str(job_dir / "original.mp4")
+
+
+# --- progres: ffmpeg fals pe PATH -------------------------------------------
+
+FAKE_FFMPEG = r"""#!{python}
+# ffmpeg fals pentru teste. Cu `-progress pipe:1`, scrie liniile de progres pe care le-ar
+# scrie ffmpeg; apoi, dacă FAKE_FFMPEG_REAL e setat, rulează ffmpeg-ul real (fără
+# -progress/-nostats) ca să producă fișierul. FAKE_FFMPEG_MODE=fail: mult stderr + cod 1.
+import os, subprocess, sys
+args = sys.argv[1:]
+mode = os.environ.get("FAKE_FFMPEG_MODE", "")
+if mode == "fail":
+    sys.stderr.write("Reserved bit set.\n" * 20000)  # ~360 KB, mult peste un pipe de 64 KB
+    sys.stderr.write("FAKE_FATAL\n")
+    sys.exit(1)
+if "-progress" in args:
+    i = args.index("-progress")
+    del args[i : i + 2]
+    args.remove("-nostats")
+    dur = float(os.environ["FAKE_FFMPEG_DURATION"])
+    print("frame=0\nout_time_us=N/A\nprogress=continue", flush=True)
+    for k in range(1, 11):
+        print(f"frame={{k}}\nout_time_us={{int(dur * k / 10 * 1e6)}}\nprogress=continue", flush=True)
+    print("progress=end", flush=True)
+real = os.environ.get("FAKE_FFMPEG_REAL")
+if real:
+    sys.exit(subprocess.call([real, *args], stdout=subprocess.DEVNULL))
+"""
+
+
+@pytest.fixture
+def fake_ffmpeg(tmp_path: Path, monkeypatch) -> Path:
+    import os
+    import stat
+    import sys
+
+    real = shutil.which("ffmpeg")
+    bin_dir = tmp_path / "fakebin"
+    bin_dir.mkdir()
+    script = bin_dir / "ffmpeg"
+    script.write_text(FAKE_FFMPEG.format(python=sys.executable))
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    if real:
+        monkeypatch.setenv("FAKE_FFMPEG_REAL", real)
+    return script
+
+
+def test_progress_parsed_from_out_time_us(fake_ffmpeg: Path, monkeypatch) -> None:
+    monkeypatch.setenv("FAKE_FFMPEG_DURATION", "20")
+    monkeypatch.delenv("FAKE_FFMPEG_REAL", raising=False)
+    seen: list[float] = []
+
+    ingest.run_ffmpeg_with_progress(["ffmpeg", "-i", "x", "y"], 20.0, seen.append)
+
+    assert seen == pytest.approx([k / 10 for k in range(1, 11)])  # „N/A” e ignorat
+
+
+def test_progress_clamped_and_skipped_without_duration(fake_ffmpeg: Path, monkeypatch) -> None:
+    monkeypatch.setenv("FAKE_FFMPEG_DURATION", "30")  # ffmpeg raportează mai mult decât ffprobe
+    monkeypatch.delenv("FAKE_FFMPEG_REAL", raising=False)
+    seen: list[float] = []
+    ingest.run_ffmpeg_with_progress(["ffmpeg", "-i", "x", "y"], 20.0, seen.append)
+    assert max(seen) == 1.0
+
+    seen.clear()
+    ingest.run_ffmpeg_with_progress(["ffmpeg", "-i", "x", "y"], None, seen.append)
+    assert seen == []
+
+
+def test_ffmpeg_failure_with_lots_of_stderr_does_not_hang(fake_ffmpeg: Path, monkeypatch) -> None:
+    monkeypatch.setenv("FAKE_FFMPEG_MODE", "fail")
+    with pytest.raises(subprocess.CalledProcessError) as exc:
+        ingest.run_ffmpeg_with_progress(["ffmpeg", "-i", "x", "y"], 10.0, lambda f: None)
+    assert exc.value.returncode == 1
+    assert exc.value.stderr.rstrip().endswith("FAKE_FATAL")
+
+
+@needs_x264
+@needs_vp9
+def test_ingest_run_reports_progress_and_logs_every_10_percent(
+    job_dir: Path, settings: Settings, fake_ffmpeg: Path, monkeypatch, caplog
+) -> None:
+    import logging
+
+    _make_video(job_dir / "input.mp4", codec="libvpx-vp9", duration=2)
+    monkeypatch.setenv("FAKE_FFMPEG_DURATION", "2")
+    monkeypatch.setattr(ingest, "ENCODERS", [("libx264", ingest._X264_ARGS)])
+    seen: list[float] = []
+
+    with caplog.at_level(logging.INFO, logger="app.pipeline.ingest"):
+        ingest.run(job_dir, settings, on_progress=seen.append)
+
+    assert seen == sorted(seen)
+    assert seen[-2] == pytest.approx(ingest.NORMALIZE_SHARE)  # normalizarea completă
+    assert seen[-1] == 1.0  # + extragerea audio
+    logged = [r.getMessage() for r in caplog.records if r.getMessage().startswith("ingest: libx264 ")]
+    assert logged == [f"ingest: libx264 {k}%" for k in range(10, 101, 10)]
+    assert _video_stream(job_dir / "input.mp4")["codec_name"] == "h264"  # ffmpeg-ul real a mers
+
+
+@needs_x264
+def test_ingest_run_without_normalize_reports_done(
+    job_dir: Path, settings: Settings
+) -> None:
+    _make_video(job_dir / "input.mp4")
+    seen: list[float] = []
+    ingest.run(job_dir, settings, on_progress=seen.append)
+    assert seen == [1.0]
+
+
+@needs_x264
+@needs_vp9
+def test_failing_progress_callback_does_not_break_ingest(
+    job_dir: Path, settings: Settings, fake_ffmpeg: Path, monkeypatch
+) -> None:
+    _make_video(job_dir / "input.mp4", codec="libvpx-vp9", duration=1)
+    monkeypatch.setenv("FAKE_FFMPEG_DURATION", "1")
+    monkeypatch.setattr(ingest, "ENCODERS", [("libx264", ingest._X264_ARGS)])
+
+    def boom(fraction: float) -> None:
+        raise RuntimeError("DB indisponibil")
+
+    ingest.run(job_dir, settings, on_progress=boom)
+
+    assert (job_dir / "meta.json").exists()

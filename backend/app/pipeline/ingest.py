@@ -20,6 +20,12 @@ Siguranță la întreruperi / rulări paralele:
     verificat cu ffprobe (stream-uri, codec, durată) înainte de rename;
   - cât timp există original.*, un input.mp4 incomplet/corupt e refăcut din original.
 
+Progres: run() primește un callback opțional on_progress(fraction ∈ [0, 1]).
+Normalizarea rulează ffmpeg cu `-progress pipe:1 -nostats` și raportează
+out_time_us / durata din ffprobe (primele 95% din pas); extragerea audio e
+ultimele 5%. Din CLI, fără callback, comportamentul e neschimbat; în log apare
+oricum „ingest: h264_nvenc 40%” la fiecare 10%.
+
 Dacă meta.json și audio.wav există deja și force=False, pasul este sărit.
 """
 
@@ -30,8 +36,9 @@ import json
 import logging
 import os
 import subprocess
+import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
@@ -58,6 +65,9 @@ _SCALE_FILTER = f"scale=-2:'min({MAX_HEIGHT},ih)'"
 _NVENC_ARGS = ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "21", "-b:v", "0"]
 _X264_ARGS = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21"]
 ENCODERS: list[tuple[str, list[str]]] = [("h264_nvenc", _NVENC_ARGS), ("libx264", _X264_ARGS)]
+
+OnProgress = Callable[[float], None]
+NORMALIZE_SHARE = 0.95  # din progresul pasului; restul e extragerea audio
 
 
 class IngestError(RuntimeError):
@@ -217,12 +227,72 @@ def _encode_cmd(src: Path, dst: Path, video_args: list[str]) -> list[str]:
     ]
 
 
-def normalize(src: Path, dst: Path, src_info: dict | None = None) -> tuple[str, dict]:
+def run_ffmpeg_with_progress(
+    cmd: list[str], duration: float | None, on_fraction: OnProgress | None = None
+) -> None:
+    """Rulează `cmd` (ffmpeg ...) cu `-progress pipe:1 -nostats` și raportează out_time_us/durata.
+
+    Ridică subprocess.CalledProcessError (cu stderr) dacă ffmpeg iese cu cod ≠ 0, ca
+    subprocess.run(check=True). stderr merge într-un fișier temporar, nu într-un pipe:
+    ffmpeg poate scrie mult pe stderr (o eroare per cadru) și un pipe plin l-ar bloca
+    cât timp noi citim stdout.
+    """
+    cmd = [cmd[0], "-progress", "pipe:1", "-nostats", *cmd[1:]]
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as err:
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=err, text=True, encoding="utf-8", errors="replace"
+        )
+        try:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                key, _, value = line.strip().partition("=")
+                if key != "out_time_us" or not duration or on_fraction is None:
+                    continue
+                try:
+                    us = int(value)  # la început poate fi „N/A” sau negativ
+                except ValueError:
+                    continue
+                on_fraction(min(max(us / 1e6 / duration, 0.0), 1.0))
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
+        rc = proc.wait()
+        if rc:
+            err.seek(0)
+            raise subprocess.CalledProcessError(rc, cmd, stderr=err.read())
+
+
+def _encoder_progress(name: str, on_progress: OnProgress | None) -> OnProgress:
+    """Loghează „ingest: <encoder> 40%” la fiecare 10% și trimite fracțiunea mai departe."""
+    last_decile = 0
+
+    def _cb(fraction: float) -> None:
+        nonlocal last_decile
+        decile = int(fraction * 10 + 1e-9)
+        if decile > last_decile:
+            last_decile = decile
+            log.info("ingest: %s %d%%", name, decile * 10)
+        if on_progress is not None:
+            on_progress(fraction)
+
+    return _cb
+
+
+def normalize(
+    src: Path,
+    dst: Path,
+    src_info: dict | None = None,
+    on_progress: OnProgress | None = None,
+) -> tuple[str, dict]:
     """Re-encodează src în dst (H.264 ≤1080p + AAC 160k); întoarce (encoder, ffprobe dst).
 
     Încearcă h264_nvenc; dacă eșuează (build fără nvenc, fără GPU, driver vechi) sau
     produce un fișier incomplet, reia cu libx264. Scrie într-un temporar unic per proces,
     îl verifică și abia apoi îl redenumește în dst (rename atomic pe același disc).
+
+    on_progress(fraction) primește progresul encodării curente (0 → 1); dacă nvenc
+    eșuează și trecem pe libx264, progresul o ia de la 0.
     """
     if src.resolve() == dst.resolve():
         raise IngestError(f"Normalizarea nu poate citi și scrie același fișier: {src}")
@@ -234,7 +304,11 @@ def normalize(src: Path, dst: Path, src_info: dict | None = None) -> tuple[str, 
     for name, args in ENCODERS:
         t0 = time.perf_counter()
         try:
-            subprocess.run(_encode_cmd(src, tmp, args), check=True, capture_output=True, text=True)
+            run_ffmpeg_with_progress(
+                _encode_cmd(src, tmp, args),
+                _duration(src_info),
+                _encoder_progress(name, on_progress),
+            )
         except subprocess.CalledProcessError as e:
             tmp.unlink(missing_ok=True)
             errors.append(f"{name}: {e.stderr.strip()}")
@@ -252,7 +326,9 @@ def normalize(src: Path, dst: Path, src_info: dict | None = None) -> tuple[str, 
     raise IngestError("Normalizarea video-ului a eșuat:\n" + "\n".join(errors))
 
 
-def prepare_input(job_dir: Path) -> tuple[Path, dict, Path]:
+def prepare_input(
+    job_dir: Path, on_progress: OnProgress | None = None
+) -> tuple[Path, dict, Path]:
     """Asigură că job_dir/input.mp4 e H.264 ≤1080p.
 
     Întoarce (input.mp4, ffprobe-ul lui, sursa audio). Sursa audio e originalul
@@ -287,7 +363,7 @@ def prepare_input(job_dir: Path) -> tuple[Path, dict, Path]:
         else:
             log.info("ingest: reiau normalizarea din %s", original.name)
 
-    _, info = normalize(original, video, src_info)
+    _, info = normalize(original, video, src_info, on_progress)
     return video, info, original
 
 
@@ -319,7 +395,26 @@ def extract_audio(video: Path, out_wav: Path) -> None:
     tmp.replace(out_wav)
 
 
-def run(job_dir: Path, settings: Settings, force: bool = False) -> None:
+def _safe(on_progress: OnProgress | None) -> OnProgress:
+    """Un callback de progres care aruncă (ex. DB indisponibil) nu trebuie să oprească ingest-ul."""
+
+    def _cb(fraction: float) -> None:
+        if on_progress is None:
+            return
+        try:
+            on_progress(fraction)
+        except Exception:
+            log.warning("ingest: callback-ul de progres a eșuat", exc_info=True)
+
+    return _cb
+
+
+def run(
+    job_dir: Path,
+    settings: Settings,
+    force: bool = False,
+    on_progress: OnProgress | None = None,
+) -> None:
     meta_path = job_dir / META_NAME
     audio_path = job_dir / AUDIO_NAME
 
@@ -327,9 +422,10 @@ def run(job_dir: Path, settings: Settings, force: bool = False) -> None:
         log.info("ingest: %s și %s există, sar pasul", meta_path, audio_path)
         return
 
+    report = _safe(on_progress)
     with _job_lock(job_dir):
         _remove_stale_tmp(job_dir)
-        video, info, audio_src = prepare_input(job_dir)
+        video, info, audio_src = prepare_input(job_dir, lambda f: report(NORMALIZE_SHARE * f))
 
         meta = meta_from_probe(info)
         if not meta.has_audio:
@@ -340,6 +436,7 @@ def run(job_dir: Path, settings: Settings, force: bool = False) -> None:
         extract_audio(audio_src, audio_path)
         # meta.json se scrie ultimul: dacă există, audio.wav e deja complet.
         write_json(meta_path, meta)
+    report(1.0)
     log.info(
         "ingest: %.1fs, %dx%d, %.3f fps, audio din %s",
         meta.duration,
