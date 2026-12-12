@@ -187,7 +187,7 @@ def _select_from_chunk(
     messages = [{"role": "user", "content": prompt}]
     response = _call_claude(client, settings.claude_model, messages, calls)
     tool_block = _find_tool_use(response)
-    raw_clips = [_normalize_clip(c) for c in tool_block.input.get("clips", [])]
+    raw_clips = [_normalize_clip(c) for c in _raw_clips_from(tool_block)]
     valid_clips, invalid_clips = _split_valid_invalid(raw_clips, valid_ids)
 
     if invalid_clips:
@@ -207,7 +207,7 @@ def _select_from_chunk(
         )
         retry_response = _call_claude(client, settings.claude_model, messages, calls)
         retry_block = _find_tool_use(retry_response)
-        retry_raw_clips = [_normalize_clip(c) for c in retry_block.input.get("clips", [])]
+        retry_raw_clips = [_normalize_clip(c) for c in _raw_clips_from(retry_block)]
         retry_valid, _retry_still_invalid = _split_valid_invalid(retry_raw_clips, valid_ids)
         valid_clips = valid_clips + retry_valid
 
@@ -228,7 +228,7 @@ def _rank_candidates(
     messages = [{"role": "user", "content": prompt}]
     response = _call_claude(client, settings.claude_model, messages, calls)
     tool_block = _find_tool_use(response)
-    raw_clips = [_normalize_clip(c) for c in tool_block.input.get("clips", [])]
+    raw_clips = [_normalize_clip(c) for c in _raw_clips_from(tool_block)]
     valid_clips, _invalid = _split_valid_invalid(raw_clips, valid_ids)
     return [SelectedClip.model_validate(c) for c in valid_clips]
 
@@ -318,6 +318,17 @@ def _find_tool_use(response):
     if block is None:
         raise RuntimeError("Claude nu a apelat tool-ul submit_clips")
     return block
+
+
+def _raw_clips_from(tool_block) -> list[dict]:
+    """Extrage lista de clipuri brute din input-ul tool-ului, ignorând intrările
+    care nu sunt obiecte — modelul poate răspunde ocazional cu un element
+    malformat (ex. un string în loc de obiect) chiar cu tool_choice forțat."""
+    clips = tool_block.input.get("clips", [])
+    skipped = sum(1 for c in clips if not isinstance(c, dict))
+    if skipped:
+        logger.warning("ignorate %d intrări 'clips' care nu sunt obiecte", skipped)
+    return [c for c in clips if isinstance(c, dict)]
 
 
 def _normalize_clip(clip: dict) -> dict:

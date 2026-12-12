@@ -211,6 +211,30 @@ def test_normalize_clip_short_hook_logs_no_warning(caplog) -> None:
     assert caplog.records == []
 
 
+def test_raw_clips_from_filters_non_dict_entries(caplog) -> None:
+    tool_block = _tool_use_block(["nu sunt un obiect", {"segments": ["S1"]}])
+
+    with caplog.at_level("WARNING"):
+        result = select._raw_clips_from(tool_block)
+
+    assert result == [{"segments": ["S1"]}]
+    assert any("clips" in record.message for record in caplog.records)
+
+
+def test_select_from_chunk_skips_malformed_clip_entries() -> None:
+    segs = _segments()
+    valid_ids = {s.id for s in segs}
+    malformed_response = _fake_response(["un string in loc de obiect", _valid_clip(["S1", "S2"])])
+    client = FakeClient([malformed_response])
+
+    result = select._select_from_chunk(
+        client, _settings(), segs, valid_ids, [], candidate_hint=None
+    )
+
+    assert len(result) == 1
+    assert result[0].segments == ["S1", "S2"]
+
+
 def test_estimate_cost_is_none_for_unknown_model() -> None:
     calls = [
         select.CallStat(
