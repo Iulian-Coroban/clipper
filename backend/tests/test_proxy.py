@@ -4,6 +4,7 @@ import fcntl
 import json
 import shutil
 import subprocess
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -79,16 +80,12 @@ def test_proxy_cached(tmp_path: Path) -> None:
     assert (job / "proxy.mp4").read_bytes() == b"gata"
 
 
-def test_no_proxy_when_source_is_browser_playable(tmp_path: Path) -> None:
-    job = tmp_path / "job"
-    job.mkdir()
-    write_json(
-        job / "meta.json",
-        Meta(duration=2, width=1920, height=1080, fps=25, has_audio=True, codec="h264",
-             source_path="input.mp4"),
-    )
-    assert proxy.run(job, Settings()) is None
-    assert not (job / "proxy.mp4").exists()
+@needs_ffmpeg
+def test_proxy_also_when_source_stays_input_mp4(tmp_path: Path, monkeypatch) -> None:
+    # input.mp4 e uploadul brut (poate fără faststart / GOP lung): tot facem proxy.
+    monkeypatch.setattr(proxy, "ENCODERS", [("libx264", proxy.X264_ARGS)])
+    job = _job(tmp_path, source="input.mp4")
+    assert proxy.run(job, Settings()) == job / "proxy.mp4"
 
 
 @needs_ffmpeg
@@ -98,3 +95,29 @@ def test_proxy_skips_when_another_process_holds_lock(tmp_path: Path) -> None:
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         assert proxy.run(job, Settings()) is None
     assert not (job / "proxy.mp4").exists()
+
+
+def _keyframe_times(path: Path) -> list[float]:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey",
+         "-show_entries", "frame=pts_time", "-of", "csv=p=0", str(path)],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    return [float(x) for x in out.replace(",", " ").split()]
+
+
+def test_nvenc_honors_forced_keyframes() -> None:
+    # h264_nvenc ignoră -force_key_frames fără -forced-idr 1 (keyframe la 8,3 s pe ep1).
+    cmd = proxy.proxy_cmd(Path("in.mp4"), Path("out.mp4"), proxy.NVENC_ARGS)
+    assert cmd[cmd.index("-forced-idr") + 1] == "1"
+    assert cmd[cmd.index("-force_key_frames") + 1] == "expr:gte(t,n_forced*1)"
+
+
+@needs_ffmpeg
+def test_proxy_has_a_keyframe_every_second(tmp_path: Path, monkeypatch) -> None:
+    """Seek rapid în ClipEditor: niciun GOP mai lung de o secundă."""
+    monkeypatch.setattr(proxy, "ENCODERS", [("libx264", proxy.X264_ARGS)])
+    job = _job(tmp_path)  # 2 s
+    kfs = _keyframe_times(proxy.run(job, Settings()))
+    assert kfs[0] == pytest.approx(0.0, abs=0.05)
+    assert max(b - a for a, b in pairwise(kfs)) <= 1.05

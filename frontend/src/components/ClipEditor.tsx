@@ -24,6 +24,7 @@ export type EditableClip = {
   end: number;
   videoUrl?: string;
   sourceUrl?: string;
+  thumbUrl?: string;
   subtitleCues: SubtitleCue[];
 };
 

@@ -35,6 +35,7 @@ function mapApiClip(clip: ApiClip): EditableClip {
     end: clip.end,
     videoUrl: resolveMediaUrl(clip.video_url),
     sourceUrl: resolveMediaUrl(clip.source_url),
+    thumbUrl: resolveMediaUrl(clip.thumb_url),
     subtitleCues: [],
   };
 }
@@ -88,9 +89,10 @@ function ClipPreview({
             videoRef[1](element);
           }}
           src={videoUrl}
+          poster={clip.thumbUrl}
           muted
           playsInline
-          preload="metadata"
+          preload="none"
           onTimeUpdate={(event) => {
             const video = event.currentTarget;
 
