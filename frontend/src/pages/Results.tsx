@@ -2,13 +2,14 @@ import ClipEditor, {
   type EditableClip,
 } from "../components/ClipEditor";
 import { useEffect, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   getJobClips,
   resolveMediaUrl,
   updateClip,
   type ApiClip,
 } from "../api";
+
 
 function formatDuration(seconds: number) {
   const safeSeconds = Math.max(0, Math.floor(seconds));
@@ -123,7 +124,9 @@ export default function Results() {
   const location = useLocation();
   const navigate = useNavigate();
 
-  const jobId = location.state?.jobId as string | undefined;
+  const { jobId: routeJobId } = useParams<{ jobId: string }>();
+
+  const jobId = routeJobId ?? (location.state?.jobId as string | undefined);
   const fileName = location.state?.fileName as string | undefined;
   const jobError = location.state?.jobError as string | null | undefined;
 
