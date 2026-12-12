@@ -1,5 +1,7 @@
 const BASE_URL = "/api";
-const MEDIA_BASE_URL = "http://localhost:8000";
+// Gol = același origin ca frontend-ul (Vite face proxy pe /media), altfel
+// atributul `download` e ignorat de browser pentru linkuri cross-origin.
+const MEDIA_BASE_URL = "";
 
 export type JobStatus = "queued" | "running" | "done" | "failed";
 

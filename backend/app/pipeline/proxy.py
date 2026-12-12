@@ -15,8 +15,9 @@ Rulează în fundal, ca job RQ separat (app.worker.generate_proxy), pus în coad
 după transcribe — pipeline-ul nu îl așteaptă. Până e gata, API-ul nu dă
 source_url pentru sursele 4K/AV1 și editorul folosește clipul randat.
 
-Dacă sursa e deja H.264 ≤1080p (rămasă input.mp4), proxy-ul nu e necesar:
-browserul redă input.mp4 direct.
+Proxy-ul se face și când sursa e deja H.264 ≤1080p (rămasă input.mp4): acela e
+uploadul brut, posibil fără faststart, cu bitrate mare și GOP lung. Până e gata
+proxy-ul, source_url cade pe input.mp4.
 
 CLI: python -m app.pipeline.proxy data/jobs/{job_id} [--force]
 """
@@ -32,7 +33,6 @@ from pathlib import Path
 
 from app.config import Settings, get_settings
 from app.pipeline.ingest import (
-    INPUT_NAME,
     _tmp_path,
     logged_progress,
     run_ffmpeg_with_progress,
@@ -46,7 +46,12 @@ PROXY_NAME = "proxy.mp4"
 LOCK_NAME = ".proxy.lock"
 PROXY_HEIGHT = 480
 
-NVENC_ARGS = ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "30", "-b:v", "0"]
+# -forced-idr 1: fără el, h264_nvenc ignoră -force_key_frames și păstrează GOP-ul implicit
+# (250 de cadre, 8,3 s la 30 fps) — seek-ul din editor ar rămâne lent. Măsurat pe ep1.
+NVENC_ARGS = [
+    "-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "30", "-b:v", "0",
+    "-forced-idr", "1",
+]
 X264_ARGS = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "28"]
 ENCODERS: list[tuple[str, list[str]]] = [("h264_nvenc", NVENC_ARGS), ("libx264", X264_ARGS)]
 
@@ -65,6 +70,8 @@ def proxy_cmd(src: Path, dst: Path, video_args: list[str]) -> list[str]:
         "-map", "0:a:0?",
         "-vf", f"scale=-2:'min({PROXY_HEIGHT},ih)'",
         *video_args,
+        # Keyframe la fiecare secundă: seek-ul din ClipEditor nu mai decodează un GOP lung.
+        "-force_key_frames", "expr:gte(t,n_forced*1)",
         "-pix_fmt", "yuv420p",
         "-c:a", "aac",
         "-b:a", "96k",
@@ -74,23 +81,15 @@ def proxy_cmd(src: Path, dst: Path, video_args: list[str]) -> list[str]:
     ]
 
 
-def needs_proxy(job_dir: Path) -> bool:
-    """False când sursa a rămas input.mp4 (H.264 ≤1080p, redabil direct în browser)."""
-    meta_path = job_dir / "meta.json"
-    if not meta_path.exists():
-        return True
-    return read_json(meta_path, Meta).source_path not in (None, INPUT_NAME)
-
-
 def run(job_dir: Path, settings: Settings, force: bool = False) -> Path | None:
     """Generează proxy.mp4; întoarce calea, sau None dacă nu e nevoie / rulează deja."""
     out = job_dir / PROXY_NAME
     if not force and out.exists():
         log.info("proxy: %s există, sar", out)
         return out
-    if not needs_proxy(job_dir):
-        log.info("proxy: sursa e deja input.mp4 (H.264 ≤1080p), nu e nevoie de proxy")
-        return None
+    # Proxy și când sursa a rămas input.mp4 (H.264 ≤1080p): e uploadul brut, poate
+    # avea moov-ul la final (browserul îl descarcă întreg înainte să redea), bitrate
+    # mare și keyframe-uri rare (seek lent în editor).
 
     src, _, _ = source_video(job_dir)
     meta_path = job_dir / "meta.json"
