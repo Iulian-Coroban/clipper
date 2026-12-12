@@ -42,5 +42,6 @@ data/jobs/*
 # Local (per calculator)
 CLAUDE.local.md
 scratch/
+logs/
 # TypeScript build cache
 *.tsbuildinfo
