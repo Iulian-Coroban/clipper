@@ -4,8 +4,6 @@ Punctul de intrare al API-ului FastAPI.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -17,8 +15,6 @@ from app.db import init_db
 settings = get_settings()
 init_db()
 
-Path(settings.data_dir).mkdir(parents=True, exist_ok=True)
-
 app = FastAPI(title="Clipper API")
 
 app.add_middleware(
@@ -28,7 +24,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.mount("/media", StaticFiles(directory=settings.data_dir), name="media")
+# check_dir=False: nu creăm proactiv data_dir doar pentru montare (ar crea un
+# folder "data" gol oriunde pornește procesul, inclusiv sub backend/ la teste
+# -- și setuptools vede atunci "două pachete" la editable install). Cererile
+# către /media pentru fișiere care nu există încă primesc, corect, 404.
+app.mount("/media", StaticFiles(directory=settings.data_dir, check_dir=False), name="media")
 
 app.include_router(jobs.router)
 app.include_router(clips.router)
