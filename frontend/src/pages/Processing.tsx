@@ -10,11 +10,11 @@ export default function Processing() {
   const [progress, setProgress] = useState(0);
 
   const steps = [
-    { label: "Uploading video", threshold: 15 },
-    { label: "Transcribing audio", threshold: 40 },
-    { label: "Finding the best moments", threshold: 65 },
-    { label: "Creating short clips", threshold: 90 },
-    { label: "Finishing up", threshold: 100 },
+    { label: "Se încarcă videoclipul", threshold: 15 },
+    { label: "Se transcrie sunetul", threshold: 40 },
+    { label: "Se identifică cele mai bune momente", threshold: 65 },
+    { label: "Se creează clipurile", threshold: 90 },
+    { label: "Se finalizează procesarea", threshold: 100 },
   ];
 
   useEffect(() => {
@@ -29,6 +29,7 @@ export default function Processing() {
 
         if (next === 100) {
           window.clearInterval(interval);
+
           window.setTimeout(() => {
             navigate("/results", {
               state: { fileName },
@@ -44,7 +45,8 @@ export default function Processing() {
   }, [fileName, navigate]);
 
   const currentStep =
-    steps.find((step) => progress < step.threshold) ?? steps[steps.length - 1];
+    steps.find((step) => progress < step.threshold) ??
+    steps[steps.length - 1];
 
   return (
     <div className="min-h-screen bg-[#101114] text-white">
@@ -73,20 +75,23 @@ export default function Processing() {
           </div>
 
           <p className="mb-3 text-sm font-medium uppercase tracking-[0.3em] text-violet-400">
-            AI is at work
+            Inteligența artificială lucrează
           </p>
 
           <h1 className="text-3xl font-bold sm:text-4xl">
-            Finding your best moments.
+            Identificăm cele mai bune momente.
           </h1>
 
           <p className="mt-4 break-all text-sm text-gray-400">
-            Processing: {fileName}
+            Se procesează: {fileName}
           </p>
 
           <div className="mt-12">
             <div className="mb-3 flex justify-between text-sm">
-              <span className="text-gray-400">{currentStep.label}...</span>
+              <span className="text-gray-400">
+                {currentStep.label}...
+              </span>
+
               <span className="font-semibold text-violet-400">
                 {progress}%
               </span>
@@ -118,6 +123,7 @@ export default function Processing() {
                   >
                     {completed ? "✓" : "·"}
                   </span>
+
                   <span
                     className={
                       completed ? "text-white" : "text-gray-500"
@@ -131,8 +137,8 @@ export default function Processing() {
           </div>
 
           <p className="mt-10 text-xs text-gray-600">
-            This is a demo progress animation. Real processing will be
-            connected to the backend later.
+            Aceasta este o animație demonstrativă. Procesarea reală va fi
+            conectată ulterior la backend.
           </p>
         </div>
       </main>

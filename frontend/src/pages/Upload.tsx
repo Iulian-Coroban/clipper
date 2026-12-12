@@ -1,3 +1,4 @@
+
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
@@ -25,36 +26,34 @@ export default function Upload() {
 
   return (
     <div className="min-h-screen bg-[#101114] text-white">
-
-      {/* Top navigation */}
-      <header className="fixed top-0 left-0 z-50 flex h-16 w-full items-center border-b border-white/10 bg-[#101114]/95 px-8 backdrop-blur">
+      {/* Navigare */}
+      <header className="fixed left-0 top-0 z-50 flex h-16 w-full items-center border-b border-white/10 bg-[#101114]/95 px-8 backdrop-blur">
         <span className="text-xl font-bold tracking-[0.2em]">
           CLIPPER<span className="text-violet-500">.</span>
         </span>
       </header>
 
-      {/* Main content */}
+      {/* Conținut principal */}
       <main className="flex min-h-screen flex-col items-center justify-center px-6 pt-16">
-
         <div className="mb-10 text-center">
           <p className="mb-4 text-sm font-medium uppercase tracking-[0.3em] text-violet-400">
-            AI Video Clipping
+            Editare video cu AI
           </p>
 
           <h1 className="text-4xl font-bold tracking-tight sm:text-5xl">
-            Turn long videos into
+            Transformă videoclipurile lungi în
             <br />
-            <span className="text-violet-400">short-form content.</span>
+            <span className="text-violet-400">clipuri scurte.</span>
           </h1>
 
           <p className="mx-auto mt-5 max-w-lg text-base leading-relaxed text-gray-400">
-            Upload your video and let Clipper find the best moments,
-            automatically turn them into engaging shorts, and get them
-            ready to publish.
+            Încarcă videoclipul, iar Clipper va identifica cele mai bune
+            momente și le va transforma automat în clipuri scurte, gata
+            de publicare.
           </p>
         </div>
 
-        {/* Upload area */}
+        {/* Zona de încărcare */}
         <div
           onClick={() => fileInput.current?.click()}
           onDragOver={(e) => {
@@ -99,11 +98,13 @@ export default function Upload() {
           {file ? (
             <>
               <h2 className="text-lg font-semibold text-white">
-                Video selected!
+                Videoclip selectat!
               </h2>
+
               <p className="mt-2 break-all text-sm text-violet-300">
                 {file.name}
               </p>
+
               <p className="mt-1 text-xs text-gray-500">
                 {formatSize(file.size)}
               </p>
@@ -111,24 +112,25 @@ export default function Upload() {
           ) : (
             <>
               <h2 className="text-lg font-semibold">
-                Drop your video here
+                Trage videoclipul aici
               </h2>
+
               <p className="mt-2 text-sm text-gray-400">
-                or click to browse files on your computer
+                sau apasă pentru a selecta un fișier din calculator
               </p>
             </>
           )}
 
           <div className="mt-7 inline-flex items-center gap-2 rounded-lg bg-violet-600 px-6 py-3 text-sm font-semibold transition hover:bg-violet-500">
-            {file ? "Choose another video" : "Browse files"}
+            {file ? "Alege alt videoclip" : "Alege fișierul"}
           </div>
 
           <p className="mt-5 text-xs text-gray-500">
-            Supported formats: MP4, MOV, WebM and other video formats
+            Formate acceptate: MP4, MOV, WebM și alte formate video
           </p>
         </div>
 
-        {/* Upload action */}
+        {/* Acțiunea de încărcare */}
         {file && (
           <button
             onClick={() => {
@@ -138,14 +140,13 @@ export default function Upload() {
             }}
             className="mt-6 rounded-xl bg-violet-600 px-10 py-3.5 font-semibold text-white shadow-lg shadow-violet-900/20 transition hover:bg-violet-500"
           >
-            Start processing →
+            Începe procesarea →
           </button>
         )}
 
         <p className="mt-10 text-xs text-gray-600">
-          Powered by AI · Made for creators
+          Creat cu AI · Pentru creatori
         </p>
-
       </main>
     </div>
   );

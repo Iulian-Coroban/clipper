@@ -12,15 +12,15 @@ export type SubtitleCue = {
 };
 
 export type EditableClip = {
-  id: number;
-  title: string;
+  id: string;
+  hook: string;
   duration: string;
   score: number;
-  description: string;
-  hashtags: string;
+  reason: string;
+  caption: string;
+  hashtags: string[];
   start: number;
   end: number;
-  caption: string;
   subtitleCues: SubtitleCue[];
 };
 
@@ -65,6 +65,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
 
   const [edited, setEdited] = useState<EditableClip>(() => ({
     ...clip,
+    hashtags: [...clip.hashtags],
     subtitleCues: clip.subtitleCues.map((cue) => ({ ...cue })),
   }));
 
@@ -129,10 +130,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
     return percentage * duration;
   }
 
-  function beginDrag(
-    event: ReactPointerEvent,
-    mode: DragMode
-  ) {
+  function beginDrag(event: ReactPointerEvent, mode: DragMode) {
     event.preventDefault();
     event.stopPropagation();
 
@@ -167,7 +165,6 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
       return;
     }
 
-    // Move the entire subtitle.
     if (dragMode.type === "subtitle") {
       const cueDuration = dragMode.originalEnd - dragMode.originalStart;
 
@@ -192,14 +189,10 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
       return;
     }
 
-    // Resize the subtitle from its left edge.
     if (dragMode.type === "subtitle-start") {
       const nextStart = Math.max(
         0,
-        Math.min(
-          time,
-          dragMode.originalEnd - MIN_SUBTITLE_DURATION
-        )
+        Math.min(time, dragMode.originalEnd - MIN_SUBTITLE_DURATION)
       );
 
       setEdited((previous) => ({
@@ -214,7 +207,6 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
       return;
     }
 
-    // Resize the subtitle from its right edge.
     if (dragMode.type === "subtitle-end") {
       const nextEnd = Math.min(
         duration,
@@ -315,7 +307,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
       id: Date.now(),
       start: Math.max(0, start),
       end: Math.min(duration, Math.max(0, start) + 3),
-      text: "New subtitle",
+      text: "Subtitrare nouă",
       positionX: DEFAULT_X,
       positionY: DEFAULT_Y,
     };
@@ -360,27 +352,26 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
   }
 
   function handleVideoTimeUpdate() {
-  const video = videoRef.current;
+    const video = videoRef.current;
 
-  if (!video) return;
+    if (!video) return;
 
-  if (video.currentTime >= edited.end) {
-    video.pause();
-    video.currentTime = edited.start;
-    setPlaying(false);
-    setCurrentTime(edited.start);
-    lastUiUpdateRef.current = 0;
-    return;
+    if (video.currentTime >= edited.end) {
+      video.pause();
+      video.currentTime = edited.start;
+      setPlaying(false);
+      setCurrentTime(edited.start);
+      lastUiUpdateRef.current = 0;
+      return;
+    }
+
+    const now = video.currentTime;
+
+    if (Math.abs(now - lastUiUpdateRef.current) >= 0.15) {
+      lastUiUpdateRef.current = now;
+      setCurrentTime(now);
+    }
   }
-
-  // Avoid re-rendering the entire editor for tiny time changes.
-  const now = video.currentTime;
-
-  if (Math.abs(now - lastUiUpdateRef.current) >= 0.15) {
-    lastUiUpdateRef.current = now;
-    setCurrentTime(now);
-  }
-}
 
   function handleVideoLoaded() {
     const video = videoRef.current;
@@ -408,7 +399,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
         className="flex max-h-[96vh] w-full max-w-[1500px] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#15161b] shadow-2xl"
         onClick={(event) => event.stopPropagation()}
       >
-        {/* Top bar */}
+        {/* Bara de sus */}
         <header className="flex items-center justify-between border-b border-white/10 px-5 py-3">
           <div>
             <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-violet-400">
@@ -428,27 +419,27 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
           </button>
         </header>
 
-        {/* Preview, timeline and inspector */}
+        {/* Previzualizare, cronologie și panou de editare */}
         <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
-          {/* LEFT: Video preview */}
+          {/* STÂNGA: Previzualizare video */}
           <section className="flex min-w-0 flex-1 items-center justify-center bg-[#0b0c0f] p-4">
             <div className="flex flex-col items-center">
               <div
                 ref={previewRef}
                 className="relative h-[min(72vh,760px)] aspect-[9/16] shrink-0 overflow-hidden rounded-xl bg-black"
               >
-              <video
-                ref={videoRef}
-                src="/a.mp4"
-                playsInline
-                preload="metadata"
-                disablePictureInPicture
-                onLoadedMetadata={handleVideoLoaded}
-                onTimeUpdate={handleVideoTimeUpdate}
-                onPlay={() => setPlaying(true)}
-                onPause={() => setPlaying(false)}
-                className="h-full w-full object-contain"
-              />
+                <video
+                  ref={videoRef}
+                  src="/a.mp4"
+                  playsInline
+                  preload="metadata"
+                  disablePictureInPicture
+                  onLoadedMetadata={handleVideoLoaded}
+                  onTimeUpdate={handleVideoTimeUpdate}
+                  onPlay={() => setPlaying(true)}
+                  onPause={() => setPlaying(false)}
+                  className="h-full w-full object-contain"
+                />
 
                 {activeSubtitle && (
                   <span
@@ -469,7 +460,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                       setSelectedSubtitle(activeSubtitle.id);
                       setActiveTab("subtitles");
                     }}
-                    title="Drag to reposition subtitle"
+                    title="Trage pentru a repoziționa subtitrarea"
                     className={`absolute z-10 max-w-[90%] -translate-x-1/2 -translate-y-1/2 cursor-move touch-none select-none rounded bg-black/70 px-2 py-1 text-center text-lg font-extrabold text-white [text-shadow:1px_1px_3px_black] ${
                       selectedSubtitle === activeSubtitle.id
                         ? "outline outline-2 outline-violet-400"
@@ -486,7 +477,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
               </div>
 
               <p className="mt-2 text-[10px] text-gray-500">
-                Drag the subtitle in the preview to change its position.
+                Trage subtitrarea în previzualizare pentru a-i schimba poziția.
               </p>
 
               <div className="mt-3 flex items-center gap-4">
@@ -494,7 +485,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                   onClick={togglePlayback}
                   className="rounded-full bg-violet-600 px-5 py-2 text-sm font-semibold text-white hover:bg-violet-500"
                 >
-                  {playing ? "Pause" : "Play"}
+                  {playing ? "Pauză" : "Redare"}
                 </button>
 
                 <span className="font-mono text-xs text-gray-400">
@@ -504,18 +495,18 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
             </div>
           </section>
 
-          {/* RIGHT: Timeline and inspector */}
+          {/* DREAPTA: Cronologie și panou de editare */}
           <div className="flex w-[800px] shrink-0 flex-col overflow-y-auto border-l border-white/10">
-            {/* TIMELINE */}
+            {/* CRONOLOGIE */}
             <section className="shrink-0 border-b border-white/10 bg-[#101115] px-4 py-4">
               <div className="mb-4 flex items-center justify-between">
                 <div>
                   <h3 className="text-sm font-semibold text-white">
-                    Timeline
+                    Cronologie
                   </h3>
 
                   <p className="mt-1 text-[11px] text-gray-500">
-                    Drag the trim handles and subtitle blocks.
+                    Trage marginile pentru a ajusta clipul și subtitrările.
                   </p>
                 </div>
 
@@ -523,7 +514,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                   onClick={addSubtitle}
                   className="rounded-lg border border-violet-500/40 px-3 py-2 text-xs font-medium text-violet-300 hover:bg-violet-500/10"
                 >
-                  + Subtitle
+                  + Subtitrare
                 </button>
               </div>
 
@@ -542,7 +533,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                 onPointerCancel={() => setDragMode(null)}
                 className="relative touch-none select-none space-y-3 pb-2"
               >
-                {/* Video track */}
+                {/* Pista video */}
                 <div
                   className="relative h-12 cursor-crosshair rounded-lg border border-white/10 bg-[#24252c]"
                   onPointerDown={(event) => {
@@ -569,21 +560,21 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                     }}
                   >
                     <div className="absolute inset-0 flex items-center justify-center overflow-hidden text-[10px] font-semibold text-violet-200">
-                      VIDEO CLIP
+                      CLIP VIDEO
                     </div>
                   </div>
 
-                  {/* Clip start handle */}
+                  {/* Mâner început clip */}
                   <div
                     onPointerDown={(event) =>
                       beginDrag(event, { type: "start" })
                     }
                     className="absolute inset-y-0 z-20 w-3 cursor-ew-resize rounded-l bg-violet-400"
                     style={{ left: `calc(${clipLeft}% - 5px)` }}
-                    title="Drag to change clip start"
+                    title="Trage pentru a modifica începutul clipului"
                   />
 
-                  {/* Clip end handle */}
+                  {/* Mâner sfârșit clip */}
                   <div
                     onPointerDown={(event) =>
                       beginDrag(event, { type: "end" })
@@ -592,11 +583,11 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                     style={{
                       left: `calc(${clipLeft + clipWidth}% - 7px)`,
                     }}
-                    title="Drag to change clip end"
+                    title="Trage pentru a modifica sfârșitul clipului"
                   />
                 </div>
 
-                {/* Subtitle track */}
+                {/* Pista subtitrări */}
                 <div className="relative h-12 rounded-lg border border-white/10 bg-[#24252c]">
                   {edited.subtitleCues.map((cue) => {
                     const left = (cue.start / duration) * 100;
@@ -616,7 +607,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                           width: `${Math.max(width, 1)}%`,
                         }}
                       >
-                        {/* Move subtitle */}
+                        {/* Mută subtitrarea */}
                         <button
                           onPointerDown={(event) => {
                             setSelectedSubtitle(cue.id);
@@ -640,7 +631,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                           </span>
                         </button>
 
-                        {/* Resize subtitle start */}
+                        {/* Modifică începutul subtitrării */}
                         <div
                           onPointerDown={(event) => {
                             setSelectedSubtitle(cue.id);
@@ -653,10 +644,10 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                             });
                           }}
                           className="absolute left-0 top-0 z-20 h-full w-2 cursor-ew-resize rounded-l bg-amber-300 hover:bg-white"
-                          title="Drag to change caption start"
+                          title="Modifică începutul subtitrării"
                         />
 
-                        {/* Resize subtitle end */}
+                        {/* Modifică sfârșitul subtitrării */}
                         <div
                           onPointerDown={(event) => {
                             setSelectedSubtitle(cue.id);
@@ -669,14 +660,14 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                             });
                           }}
                           className="absolute right-0 top-0 z-20 h-full w-2 cursor-ew-resize rounded-r bg-amber-300 hover:bg-white"
-                          title="Drag to change caption end"
+                          title="Modifică sfârșitul subtitrării"
                         />
                       </div>
                     );
                   })}
                 </div>
 
-                {/* Playhead */}
+                {/* Indicator poziție curentă */}
                 <div
                   className="pointer-events-none absolute bottom-0 top-0 z-30 w-px bg-white"
                   style={{ left: `${playheadPosition}%` }}
@@ -690,13 +681,15 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                   Clip: {edited.start.toFixed(1)}s – {edited.end.toFixed(1)}s
                 </span>
 
-                <span>{edited.subtitleCues.length} subtitle lines</span>
+                <span>
+                  {edited.subtitleCues.length} linii de subtitrare
+                </span>
 
-                <span>White line = playhead</span>
+                <span>Linia albă = poziția curentă</span>
               </div>
             </section>
 
-            {/* INSPECTOR */}
+            {/* PANOU DE EDITARE */}
             <aside className="min-h-0 flex-1 bg-[#191a20]">
               <div className="flex border-b border-white/10">
                 <button
@@ -707,7 +700,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                       : "text-gray-500"
                   }`}
                 >
-                  Subtitle
+                  Subtitrări
                 </button>
 
                 <button
@@ -718,7 +711,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                       : "text-gray-500"
                   }`}
                 >
-                  Clip details
+                  Detalii clip
                 </button>
               </div>
 
@@ -728,7 +721,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                     <>
                       <div>
                         <label className="text-xs text-gray-400">
-                          Subtitle text
+                          Textul subtitrării
                         </label>
 
                         <textarea
@@ -747,7 +740,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
 
                       <div className="grid grid-cols-2 gap-3">
                         <label className="text-xs text-gray-400">
-                          Start (seconds)
+                          Început (secunde)
 
                           <input
                             type="number"
@@ -766,7 +759,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                         </label>
 
                         <label className="text-xs text-gray-400">
-                          End (seconds)
+                          Sfârșit (secunde)
 
                           <input
                             type="number"
@@ -785,18 +778,18 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                         </label>
                       </div>
 
-                      {/* Subtitle positioning */}
+                      {/* Poziționarea subtitrării */}
                       <div className="rounded-xl border border-white/10 bg-[#202127] p-4">
                         <h3 className="text-sm font-semibold text-white">
-                          Subtitle position
+                          Poziția subtitrării
                         </h3>
 
                         <p className="mt-1 text-[11px] text-gray-500">
-                          Drag the text in the preview or use these controls.
+                          Trage textul în previzualizare sau folosește comenzile de mai jos.
                         </p>
 
                         <label className="mt-4 block text-xs text-gray-300">
-                          Horizontal: {Math.round(getPositionX(selectedCue))}%
+                          Orizontal: {Math.round(getPositionX(selectedCue))}%
 
                           <input
                             type="range"
@@ -837,7 +830,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                           onClick={applyPositionToAll}
                           className="mt-4 w-full rounded-lg border border-violet-500/40 py-2 text-xs font-medium text-violet-300 hover:bg-violet-500/10"
                         >
-                          Apply position to all subtitles
+                          Aplică poziția tuturor subtitrărilor
                         </button>
                       </div>
 
@@ -845,39 +838,39 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                         onClick={() => removeSubtitle(selectedCue.id)}
                         className="w-full rounded-lg border border-red-500/30 py-2 text-sm text-red-400 hover:bg-red-500/10"
                       >
-                        Delete subtitle
+                        Șterge subtitrarea
                       </button>
                     </>
                   ) : (
                     <div className="py-8 text-center">
                       <p className="text-sm text-gray-400">
-                        Select a subtitle block on the timeline to edit it.
+                        Selectează o subtitrare din cronologie pentru a o edita.
                       </p>
 
                       <button
                         onClick={addSubtitle}
                         className="mt-4 rounded-lg bg-violet-600 px-4 py-2 text-sm text-white hover:bg-violet-500"
                       >
-                        + Add subtitle
+                        + Adaugă subtitrare
                       </button>
                     </div>
                   )
                 ) : (
                   <>
                     <label className="block text-xs text-gray-400">
-                      Hook / title
+                      Hook / titlu
 
                       <input
-                        value={edited.title}
+                        value={edited.hook}
                         onChange={(event) =>
-                          updateField("title", event.target.value)
+                          updateField("hook", event.target.value)
                         }
                         className="mt-2 w-full rounded-lg border border-white/10 bg-[#25262d] p-3 text-sm text-white"
                       />
                     </label>
 
                     <label className="block text-xs text-gray-400">
-                      Social caption
+                      Descriere
 
                       <textarea
                         rows={4}
@@ -890,13 +883,20 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                     </label>
 
                     <label className="block text-xs text-gray-400">
-                      Hashtags
+                      Hashtag-uri
 
                       <input
-                        value={edited.hashtags}
+                        value={edited.hashtags.join(", ")}
                         onChange={(event) =>
-                          updateField("hashtags", event.target.value)
+                          updateField(
+                            "hashtags",
+                            event.target.value
+                              .split(",")
+                              .map((tag) => tag.trim().replace(/^#/, ""))
+                              .filter(Boolean)
+                          )
                         }
+                        placeholder="motivație, succes, mentalitate"
                         className="mt-2 w-full rounded-lg border border-white/10 bg-[#25262d] p-3 text-sm text-white"
                       />
                     </label>
@@ -907,10 +907,10 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
           </div>
         </div>
 
-        {/* Footer */}
+        {/* Bara de jos */}
         <footer className="flex items-center justify-between border-t border-white/10 px-5 py-3">
           <span className="text-[11px] text-gray-500">
-            Demo editor · Changes are local until saved
+            Editor demo · Modificările sunt locale până la salvare
           </span>
 
           <div className="flex gap-2">
@@ -918,14 +918,14 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
               onClick={onClose}
               className="rounded-lg border border-white/15 px-4 py-2 text-sm text-gray-300 hover:bg-white/10"
             >
-              Cancel
+              Anulează
             </button>
 
             <button
               onClick={() => onSave(edited)}
               className="rounded-lg bg-violet-600 px-5 py-2 text-sm font-semibold text-white hover:bg-violet-500"
             >
-              Save changes
+              Salvează modificările
             </button>
           </div>
         </footer>
