@@ -77,6 +77,39 @@ curl -X POST http://localhost:8000/api/jobs/from-transcript \
 {"id": "46acd9eee142"}
 ```
 
+### `GET /api/jobs`
+
+Listă cu cele mai recente joburi, pentru secțiunea „Videoclipuri recente” din
+pagina de upload.
+
+```bash
+curl "http://localhost:8000/api/jobs?limit=5"
+```
+
+```json
+{
+  "jobs": [
+    {
+      "id": "46acd9eee142",
+      "filename": "episod.mp4",
+      "status": "done",
+      "step": null,
+      "progress": 100.0,
+      "created_at": "2026-12-12T20:35:29.123456+00:00",
+      "clip_count": 3,
+      "thumb_url": "/media/jobs/46acd9eee142/out/c1.jpg?v=1"
+    }
+  ]
+}
+```
+
+`limit` (query param, opțional): implicit 10, maxim 50 (valorile în afara
+intervalului sunt plafonate, nu dau eroare). Sortate descrescător după
+`created_at`. `clip_count` e numărul de rânduri `Clip` din DB pentru acel
+job (nu neapărat toate randate încă). `thumb_url` e cel al primului clip
+din DB (în ordinea în care au fost scrise de `refine`), `null` dacă jobul
+n-are încă niciun clip sau primul clip n-are încă `out/{id}.jpg` pe disc.
+
 ### `GET /api/jobs/{id}`
 
 ```bash

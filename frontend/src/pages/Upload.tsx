@@ -1,6 +1,31 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { createJob } from "../api";
+import { createJob, listJobs, resolveMediaUrl, type JobSummary } from "../api";
+
+function formatJobDate(iso: string) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+
+  return date.toLocaleString("ro-RO", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function jobStatusLabel(job: JobSummary): string {
+  if (job.status === "done") return "Gata";
+  if (job.status === "failed") return "Eșuat";
+  return `În lucru · ${Math.round(job.progress ?? 0)}%`;
+}
+
+function jobStatusClass(job: JobSummary): string {
+  if (job.status === "done") return "text-emerald-400";
+  if (job.status === "failed") return "text-red-400";
+  return "text-violet-300";
+}
 
 export default function Upload() {
   const fileInput = useRef<HTMLInputElement>(null);
@@ -8,8 +33,36 @@ export default function Upload() {
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [error, setError] = useState("");
+  const [recentJobs, setRecentJobs] = useState<JobSummary[]>([]);
 
   const navigate = useNavigate();
+
+  useEffect(() => {
+    let active = true;
+
+    listJobs()
+      .then((response) => {
+        if (active) setRecentJobs(response.jobs);
+      })
+      .catch(() => {
+        // Lista de joburi recente e un bonus — o pagină de upload care nu
+        // se poate încărca din altă cauză tot trebuie să funcționeze.
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  function openJob(job: JobSummary) {
+    if (job.status === "done" || job.status === "failed") {
+      navigate(`/jobs/${job.id}`);
+    } else {
+      navigate("/processing", {
+        state: { jobId: job.id, fileName: job.filename ?? undefined },
+      });
+    }
+  }
 
   function handleFile(selectedFile?: File) {
     if (selectedFile && selectedFile.type.startsWith("video/")) {
@@ -175,6 +228,57 @@ export default function Upload() {
           >
             {isUploading ? "Se încarcă videoclipul..." : "Începe procesarea →"}
           </button>
+        )}
+
+        {recentJobs.length > 0 && (
+          <div className="mt-14 w-full max-w-4xl">
+            <h2 className="mb-4 text-sm font-semibold uppercase tracking-[0.2em] text-gray-400">
+              Videoclipuri recente
+            </h2>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {recentJobs.map((job) => (
+                <button
+                  key={job.id}
+                  onClick={() => openJob(job)}
+                  className="flex items-center gap-3 rounded-xl border border-white/10 bg-[#191a20] p-3 text-left transition hover:border-violet-500/40"
+                >
+                  <div className="h-20 w-12 shrink-0 overflow-hidden rounded-md bg-black">
+                    {job.thumb_url && (
+                      <img
+                        src={resolveMediaUrl(job.thumb_url)}
+                        alt=""
+                        className="h-full w-full object-cover"
+                      />
+                    )}
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium text-white">
+                      {job.filename || "Videoclip"}
+                    </p>
+
+                    <p className="mt-1 text-xs text-gray-500">
+                      {formatJobDate(job.created_at)}
+                    </p>
+
+                    <p className="mt-1 text-xs">
+                      <span className={jobStatusClass(job)}>
+                        {jobStatusLabel(job)}
+                      </span>
+
+                      {job.clip_count > 0 && (
+                        <span className="text-gray-500">
+                          {" "}
+                          · {job.clip_count} clipuri
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
         )}
 
         <p className="mt-10 text-xs text-gray-600">

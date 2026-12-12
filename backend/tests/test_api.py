@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -356,3 +357,93 @@ def test_patch_clip_syncs_clips_json(api) -> None:
 
     updated = json.loads((job_dir / "clips.json").read_text(encoding="utf-8"))
     assert updated["clips"][0]["hook"] == "hook nou"
+
+
+def test_list_jobs_empty(api) -> None:
+    client, _, _ = api
+    resp = client.get("/api/jobs")
+    assert resp.status_code == 200
+    assert resp.json() == {"jobs": []}
+
+
+def test_list_jobs_orders_by_created_at_descending(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "older", created_at=datetime(2026, 1, 1, tzinfo=UTC))
+    _add_job(settings, "newer", created_at=datetime(2026, 6, 1, tzinfo=UTC))
+
+    ids = [j["id"] for j in client.get("/api/jobs").json()["jobs"]]
+    assert ids == ["newer", "older"]
+
+
+def test_list_jobs_respects_limit_query_param(api) -> None:
+    client, settings, _ = api
+    for i in range(5):
+        _add_job(settings, f"job{i}", created_at=datetime(2026, 1, i + 1, tzinfo=UTC))
+
+    resp = client.get("/api/jobs?limit=2")
+    assert len(resp.json()["jobs"]) == 2
+
+
+def test_list_jobs_default_limit_is_ten(api) -> None:
+    client, settings, _ = api
+    for i in range(15):
+        _add_job(settings, f"job{i}", created_at=datetime(2026, 1, i + 1, tzinfo=UTC))
+
+    assert len(client.get("/api/jobs").json()["jobs"]) == 10
+
+
+def test_list_jobs_clamps_limit_to_fifty(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "job1")
+
+    resp = client.get("/api/jobs?limit=1000")
+    assert resp.status_code == 200
+    assert len(resp.json()["jobs"]) == 1  # n-a crăpat, doar a plafonat intern la 50
+
+
+def test_list_jobs_clamps_limit_to_at_least_one(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "job1")
+
+    resp = client.get("/api/jobs?limit=-5")
+    assert resp.status_code == 200
+    assert len(resp.json()["jobs"]) == 1
+
+
+def test_list_jobs_includes_clip_count_and_first_clip_thumb(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "job1", status="done", mode="full")
+    _add_clip("job1", "c1", version=2)
+    _add_clip("job1", "c2")
+
+    job_dir = Path(settings.data_dir) / "jobs" / "job1"
+    (job_dir / "out").mkdir(parents=True)
+    (job_dir / "out" / "c1.jpg").write_bytes(b"x")
+
+    job = client.get("/api/jobs").json()["jobs"][0]
+    assert job["clip_count"] == 2
+    assert job["thumb_url"] == "/media/jobs/job1/out/c1.jpg?v=2"
+
+
+def test_list_jobs_thumb_url_none_without_clips(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "job1", status="running")
+
+    job = client.get("/api/jobs").json()["jobs"][0]
+    assert job["clip_count"] == 0
+    assert job["thumb_url"] is None
+
+
+def test_list_jobs_fields(api) -> None:
+    client, settings, _ = api
+    _add_job(
+        settings, "job1", filename="ep.mp4", status="running", step="transcribe", progress=40.0
+    )
+
+    job = client.get("/api/jobs").json()["jobs"][0]
+    assert job["id"] == "job1"
+    assert job["filename"] == "ep.mp4"
+    assert job["status"] == "running"
+    assert job["step"] == "transcribe"
+    assert job["progress"] == 40.0
+    assert "created_at" in job

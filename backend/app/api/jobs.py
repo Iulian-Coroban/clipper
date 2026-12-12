@@ -81,6 +81,39 @@ async def create_job_from_transcript(
     return {"id": job_id}
 
 
+@router.get("")
+async def list_jobs(limit: int = 10) -> dict:
+    limit = max(1, min(limit, 50))
+    settings = get_settings()
+
+    with get_session() as session:
+        jobs = session.exec(sql_select(Job).order_by(Job.created_at.desc()).limit(limit)).all()
+
+        result = []
+        for job in jobs:
+            clip_rows = session.exec(sql_select(ClipModel).where(ClipModel.job_id == job.id)).all()
+
+            thumb_url = None
+            if clip_rows:
+                job_dir = Path(settings.data_dir) / "jobs" / job.id
+                thumb_url = clip_to_dict(clip_rows[0], job_dir)["thumb_url"]
+
+            result.append(
+                {
+                    "id": job.id,
+                    "filename": job.filename,
+                    "status": job.status,
+                    "step": job.step,
+                    "progress": job.progress,
+                    "created_at": job.created_at.isoformat(),
+                    "clip_count": len(clip_rows),
+                    "thumb_url": thumb_url,
+                }
+            )
+
+    return {"jobs": result}
+
+
 @router.get("/{job_id}")
 async def get_job(job_id: str) -> dict:
     with get_session() as session:
