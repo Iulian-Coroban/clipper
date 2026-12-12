@@ -9,6 +9,9 @@
 
 html {
   background: #101114;
+  /* Scară generală mai mare pentru prezentare pe proiector (16px -> 18px);
+     toate clasele Tailwind bazate pe rem (text-*, spacing) cresc proporțional. */
+  font-size: 18px;
 }
 
 body {
