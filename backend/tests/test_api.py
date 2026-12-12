@@ -1,0 +1,297 @@
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlmodel import create_engine
+
+from app import db as db_module
+from app.config import Settings
+from app.models import Clip as ClipModel
+from app.models import Job
+
+
+class FakeQueue:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple, dict]] = []
+
+    def enqueue(self, func_path: str, *args, **kwargs) -> None:
+        self.calls.append((func_path, args, kwargs))
+
+
+@pytest.fixture
+def api(tmp_path: Path, monkeypatch):
+    settings = Settings(data_dir=str(tmp_path))
+
+    db_path = tmp_path / "test.db"
+    engine = create_engine(f"sqlite:///{db_path}")
+    monkeypatch.setattr(db_module, "DB_PATH", db_path)
+    monkeypatch.setattr(db_module, "engine", engine)
+    db_module.init_db()
+
+    from app import main
+    from app.api import clips as clips_module
+    from app.api import jobs as jobs_module
+
+    monkeypatch.setattr(jobs_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(clips_module, "get_settings", lambda: settings)
+
+    fake_queue = FakeQueue()
+    monkeypatch.setattr(jobs_module, "get_queue", lambda: fake_queue)
+    monkeypatch.setattr(clips_module, "get_queue", lambda: fake_queue)
+
+    client = TestClient(main.app)
+    return client, settings, fake_queue
+
+
+def _add_job(settings: Settings, job_id: str, **fields) -> None:
+    with db_module.get_session() as session:
+        session.add(Job(id=job_id, **fields))
+        session.commit()
+
+
+def _add_clip(job_id: str, clip_id: str, **overrides) -> None:
+    defaults = {
+        "id": f"{job_id}_{clip_id}",
+        "job_id": job_id,
+        "start": 10.0,
+        "end": 30.0,
+        "segments": json.dumps(["S1", "S2"]),
+        "hook": "h",
+        "caption": "c",
+        "hashtags": json.dumps(["#a"]),
+        "reason": "r",
+        "score": 0.8,
+        "version": 1,
+    }
+    defaults.update(overrides)
+    with db_module.get_session() as session:
+        session.add(ClipModel(**defaults))
+        session.commit()
+
+
+def test_health(api) -> None:
+    client, _, _ = api
+    resp = client.get("/api/health")
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ok"}
+
+
+def test_create_job_streams_upload_and_enqueues(api) -> None:
+    client, settings, fake_queue = api
+
+    resp = client.post("/api/jobs", files={"file": ("ep1.mp4", b"video-bytes", "video/mp4")})
+
+    assert resp.status_code == 200
+    job_id = resp.json()["id"]
+
+    saved = Path(settings.data_dir) / "jobs" / job_id / "input.mp4"
+    assert saved.read_bytes() == b"video-bytes"
+
+    with db_module.get_session() as session:
+        job = session.get(Job, job_id)
+        assert job.status == "queued"
+        assert job.mode == "full"
+        assert job.filename == "ep1.mp4"
+
+    assert fake_queue.calls == [("app.worker.process_job", (job_id,), {"job_timeout": 3 * 3600})]
+
+
+def test_create_job_from_transcript(api) -> None:
+    client, settings, fake_queue = api
+
+    transcript_bytes = json.dumps({"language": "ro", "duration": 10.0, "words": []}).encode()
+    resp = client.post(
+        "/api/jobs/from-transcript",
+        files={"transcript": ("t.json", transcript_bytes, "application/json")},
+    )
+
+    assert resp.status_code == 200
+    job_id = resp.json()["id"]
+
+    saved = Path(settings.data_dir) / "jobs" / job_id / "transcript.json"
+    assert json.loads(saved.read_text())["duration"] == 10.0
+
+    with db_module.get_session() as session:
+        job = session.get(Job, job_id)
+        assert job.mode == "transcript"
+        assert job.filename is None
+
+    assert fake_queue.calls[0][0] == "app.worker.process_job"
+
+
+def test_get_job_not_found(api) -> None:
+    client, _, _ = api
+    resp = client.get("/api/jobs/nu-exista")
+    assert resp.status_code == 404
+
+
+def test_get_job_status(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "job1", status="running", step="transcribe", progress=45.0)
+
+    resp = client.get("/api/jobs/job1")
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "id": "job1",
+        "status": "running",
+        "step": "transcribe",
+        "progress": 45.0,
+        "error": None,
+    }
+
+
+def test_get_job_clips_without_rendered_video(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "job1", status="done", mode="full")
+    _add_clip("job1", "c1")
+
+    resp = client.get("/api/jobs/job1/clips")
+    assert resp.status_code == 200
+    clip = resp.json()["clips"][0]
+    assert clip["id"] == "job1_c1"
+    assert clip["segments"] == ["S1", "S2"]
+    assert clip["hashtags"] == ["#a"]
+    assert clip["video_url"] is None  # out/c1.mp4 nu există
+    assert clip["source_url"] is None  # input.mp4 nu există
+
+
+def test_get_job_clips_with_rendered_video_and_source(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "job1", status="done", mode="full")
+    _add_clip("job1", "c1", version=3)
+
+    job_dir = Path(settings.data_dir) / "jobs" / "job1"
+    (job_dir / "out").mkdir(parents=True)
+    (job_dir / "out" / "c1.mp4").write_bytes(b"x")
+    (job_dir / "out" / "c1.jpg").write_bytes(b"x")
+    (job_dir / "input.mp4").write_bytes(b"x")
+
+    resp = client.get("/api/jobs/job1/clips")
+    clip = resp.json()["clips"][0]
+    assert clip["video_url"] == "/media/jobs/job1/out/c1.mp4?v=3"
+    assert clip["thumb_url"] == "/media/jobs/job1/out/c1.jpg?v=3"
+    assert clip["source_url"] == "/media/jobs/job1/input.mp4"
+
+
+def test_get_job_transcript_not_found(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "job1")
+    resp = client.get("/api/jobs/job1/transcript")
+    assert resp.status_code == 404
+
+
+def test_get_job_transcript_found(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "job1")
+    job_dir = Path(settings.data_dir) / "jobs" / "job1"
+    job_dir.mkdir(parents=True)
+    (job_dir / "transcript.json").write_text(
+        json.dumps({"language": "ro", "duration": 5.0, "words": []}), encoding="utf-8"
+    )
+
+    resp = client.get("/api/jobs/job1/transcript")
+    assert resp.status_code == 200
+    assert resp.json()["duration"] == 5.0
+
+
+def test_patch_clip_hook_caption_does_not_trigger_rerender(api) -> None:
+    client, settings, fake_queue = api
+    _add_job(settings, "job1")
+    _add_clip("job1", "c1")
+
+    resp = client.patch("/api/clips/job1_c1", json={"hook": "hook nou", "caption": "caption nou"})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["hook"] == "hook nou"
+    assert body["caption"] == "caption nou"
+    assert body["version"] == 1  # neschimbat, doar text
+    assert fake_queue.calls == []
+
+
+def test_patch_clip_times_changed_bumps_version_and_enqueues_rerender(api) -> None:
+    client, settings, fake_queue = api
+    _add_job(settings, "job1")
+    _add_clip("job1", "c1", start=10.0, end=30.0, version=1)
+
+    resp = client.patch("/api/clips/job1_c1", json={"start": 12.0, "end": 32.0})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["start"] == 12.0
+    assert body["end"] == 32.0
+    assert body["version"] == 2
+    assert fake_queue.calls == [("app.worker.rerender_clip", ("job1", "c1"), {"job_timeout": 3600})]
+
+
+def test_patch_clip_rejects_start_after_end(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "job1")
+    _add_clip("job1", "c1", start=10.0, end=30.0)
+
+    resp = client.patch("/api/clips/job1_c1", json={"start": 40.0, "end": 30.0})
+    assert resp.status_code == 400
+
+
+def test_patch_clip_rejects_duration_out_of_bounds(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "job1")
+    _add_clip("job1", "c1", start=10.0, end=30.0)
+
+    too_short = client.patch("/api/clips/job1_c1", json={"start": 10.0, "end": 12.0})
+    assert too_short.status_code == 400
+
+    too_long = client.patch("/api/clips/job1_c1", json={"start": 10.0, "end": 110.0})
+    assert too_long.status_code == 400
+
+
+def test_patch_clip_rejects_outside_episode_duration(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "job1")
+    _add_clip("job1", "c1", start=10.0, end=30.0)
+
+    job_dir = Path(settings.data_dir) / "jobs" / "job1"
+    job_dir.mkdir(parents=True)
+    (job_dir / "transcript.json").write_text(
+        json.dumps({"language": "ro", "duration": 50.0, "words": []}), encoding="utf-8"
+    )
+
+    resp = client.patch("/api/clips/job1_c1", json={"start": 10.0, "end": 60.0})
+    assert resp.status_code == 400
+
+
+def test_patch_clip_not_found(api) -> None:
+    client, _, _ = api
+    resp = client.patch("/api/clips/nu-exista", json={"hook": "x"})
+    assert resp.status_code == 404
+
+
+def test_patch_clip_syncs_clips_json(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "job1")
+    _add_clip("job1", "c1", start=10.0, end=30.0)
+
+    job_dir = Path(settings.data_dir) / "jobs" / "job1"
+    job_dir.mkdir(parents=True)
+    clips_json = {
+        "clips": [
+            {
+                "id": "c1",
+                "start": 10.0,
+                "end": 30.0,
+                "segments": ["S1", "S2"],
+                "hook": "h",
+                "caption": "c",
+                "hashtags": ["#a"],
+                "reason": "r",
+                "score": 0.8,
+            }
+        ]
+    }
+    (job_dir / "clips.json").write_text(json.dumps(clips_json), encoding="utf-8")
+
+    client.patch("/api/clips/job1_c1", json={"hook": "hook nou"})
+
+    updated = json.loads((job_dir / "clips.json").read_text(encoding="utf-8"))
+    assert updated["clips"][0]["hook"] == "hook nou"
