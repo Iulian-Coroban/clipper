@@ -1,0 +1,440 @@
+{
+  "language": "ro",
+  "duration": 22.41,
+  "words": [
+    {
+      "w": "Deci",
+      "start": 0.0,
+      "end": 0.25,
+      "speaker": "SPK_1",
+      "score": 0.95
+    },
+    {
+      "w": "tu",
+      "start": 0.3,
+      "end": 0.45,
+      "speaker": "SPK_1",
+      "score": 0.95
+    },
+    {
+      "w": "zici",
+      "start": 0.5,
+      "end": 0.7,
+      "speaker": "SPK_1",
+      "score": 0.95
+    },
+    {
+      "w": "că",
+      "start": 0.75,
+      "end": 0.85,
+      "speaker": "SPK_1",
+      "score": 0.95
+    },
+    {
+      "w": "n-ai",
+      "start": 0.9,
+      "end": 1.1,
+      "speaker": "SPK_1",
+      "score": 0.95
+    },
+    {
+      "w": "mințit",
+      "start": 1.15,
+      "end": 1.45,
+      "speaker": "SPK_1",
+      "score": 0.95
+    },
+    {
+      "w": "niciodată?",
+      "start": 1.5,
+      "end": 1.95,
+      "speaker": "SPK_1",
+      "score": 0.95
+    },
+    {
+      "w": "Niciodată.",
+      "start": 2.1,
+      "end": 2.55,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "Pe",
+      "start": 3.4,
+      "end": 3.55,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "bune.",
+      "start": 3.62,
+      "end": 3.92,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "Chiar",
+      "start": 3.99,
+      "end": 4.29,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "nu",
+      "start": 4.36,
+      "end": 4.58,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "am",
+      "start": 4.65,
+      "end": 4.87,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "mințit",
+      "start": 4.94,
+      "end": 5.24,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "niciodată",
+      "start": 5.31,
+      "end": 5.61,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "în",
+      "start": 5.68,
+      "end": 5.9,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "viața",
+      "start": 5.97,
+      "end": 6.27,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "mea",
+      "start": 6.34,
+      "end": 6.56,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "și",
+      "start": 6.63,
+      "end": 6.85,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "pot",
+      "start": 6.92,
+      "end": 7.14,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "să",
+      "start": 7.21,
+      "end": 7.43,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "jur",
+      "start": 7.5,
+      "end": 7.72,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "asta",
+      "start": 7.79,
+      "end": 8.01,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "chiar",
+      "start": 8.08,
+      "end": 8.38,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "acum,",
+      "start": 8.45,
+      "end": 8.75,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "în",
+      "start": 8.82,
+      "end": 9.04,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "fața",
+      "start": 9.11,
+      "end": 9.33,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "întregii",
+      "start": 9.4,
+      "end": 9.7,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "țări,",
+      "start": 9.77,
+      "end": 10.07,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "cu",
+      "start": 10.14,
+      "end": 10.36,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "mâna",
+      "start": 10.43,
+      "end": 10.65,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "pe",
+      "start": 10.72,
+      "end": 10.94,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "inimă,",
+      "start": 11.01,
+      "end": 11.31,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "indiferent",
+      "start": 11.38,
+      "end": 11.68,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "ce",
+      "start": 11.75,
+      "end": 11.97,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "arată",
+      "start": 12.04,
+      "end": 12.34,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "acest",
+      "start": 12.41,
+      "end": 12.71,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "aparat,",
+      "start": 12.78,
+      "end": 13.08,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "pentru",
+      "start": 13.15,
+      "end": 13.45,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "că",
+      "start": 13.52,
+      "end": 13.74,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "eu",
+      "start": 13.81,
+      "end": 14.03,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "știu",
+      "start": 14.1,
+      "end": 14.32,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "exact",
+      "start": 14.39,
+      "end": 14.69,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "ce",
+      "start": 14.76,
+      "end": 14.98,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "am",
+      "start": 15.05,
+      "end": 15.27,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "simțit.",
+      "start": 15.34,
+      "end": 15.64,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "Nu",
+      "start": 15.71,
+      "end": 15.93,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "am",
+      "start": 16.0,
+      "end": 16.22,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "avut",
+      "start": 16.29,
+      "end": 16.51,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "absolut",
+      "start": 16.58,
+      "end": 16.88,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "niciun",
+      "start": 16.95,
+      "end": 17.25,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "motiv",
+      "start": 17.32,
+      "end": 17.62,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "să",
+      "start": 17.69,
+      "end": 17.91,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "mint",
+      "start": 17.98,
+      "end": 18.2,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "pe",
+      "start": 18.27,
+      "end": 18.49,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "nimeni,",
+      "start": 18.56,
+      "end": 18.86,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "în",
+      "start": 18.93,
+      "end": 19.15,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "fața",
+      "start": 19.22,
+      "end": 19.44,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "tuturor.",
+      "start": 19.51,
+      "end": 19.81,
+      "speaker": "SPK_0",
+      "score": 0.95
+    },
+    {
+      "w": "Poligraful",
+      "start": 21.01,
+      "end": 21.36,
+      "speaker": "SPK_1",
+      "score": 0.95
+    },
+    {
+      "w": "zice",
+      "start": 21.41,
+      "end": 21.61,
+      "speaker": "SPK_1",
+      "score": 0.95
+    },
+    {
+      "w": "altceva.",
+      "start": 21.66,
+      "end": 22.11,
+      "speaker": "SPK_1",
+      "score": 0.95
+    }
+  ]
+}
