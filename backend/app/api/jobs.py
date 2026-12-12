@@ -92,6 +92,7 @@ async def get_job(job_id: str) -> dict:
             "status": job.status,
             "step": job.step,
             "progress": job.progress,
+            "eta_seconds": round(job.eta_seconds) if job.eta_seconds is not None else None,
             "error": job.error,
         }
 

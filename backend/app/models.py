@@ -20,6 +20,7 @@ class Job(SQLModel, table=True):
     status: str = "queued"  # queued | running | done | failed
     step: str | None = None
     progress: float = 0.0
+    eta_seconds: float | None = None  # timp rămas estimat (app.pipeline.eta); None = necunoscut
     error: str | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     mode: str = "full"  # "full" (video de la zero) | "transcript" (segment -> refine)
