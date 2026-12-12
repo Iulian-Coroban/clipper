@@ -66,13 +66,9 @@ def test_process_job_success_marks_done_and_loads_clips(tmp_path, monkeypatch) -
     monkeypatch.setattr(
         worker_module,
         "run_pipeline",
-        lambda job_dir,
-        settings,
-        from_step=None,
-        to_step=None,
-        force=False,
-        on_step=None,
-        on_progress=None: (on_step("render", 7, 8) if on_step else None),
+        lambda job_dir, settings, from_step=None, to_step=None, force=False, on_step=None, on_progress=None: (
+            on_step("render", 7, 8) if on_step else None
+        ),
     )
 
     worker_module.process_job("job1")
@@ -345,7 +341,10 @@ def test_on_progress_writes_eta_in_same_update(monkeypatch) -> None:
 
     assert writes == [
         {"progress": worker_module.step_progress("transcribe", 0.5), "eta_seconds": 500.0},
-        {"progress": worker_module.step_progress("transcribe", 0.7), "eta_seconds": pytest.approx(300.0)},
+        {
+            "progress": worker_module.step_progress("transcribe", 0.7),
+            "eta_seconds": pytest.approx(300.0),
+        },
     ]
 
 

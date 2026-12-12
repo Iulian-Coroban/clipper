@@ -144,7 +144,9 @@ def test_get_job_status(api) -> None:
 
 def test_get_job_eta_is_rounded_seconds(api) -> None:
     client, settings, _ = api
-    _add_job(settings, "job1", status="running", step="transcribe", progress=30.0, eta_seconds=412.7)
+    _add_job(
+        settings, "job1", status="running", step="transcribe", progress=30.0, eta_seconds=412.7
+    )
     assert client.get("/api/jobs/job1").json()["eta_seconds"] == 413
 
 
@@ -155,15 +157,19 @@ def test_init_db_migrates_old_database_without_eta_column(tmp_path: Path, monkey
     db_path = tmp_path / "old.db"
     engine = create_engine(f"sqlite:///{db_path}")
     with engine.begin() as conn:  # schema tabelei job dinainte de eta_seconds
-        conn.execute(text(
-            "CREATE TABLE job (id VARCHAR PRIMARY KEY, filename VARCHAR, status VARCHAR NOT NULL,"
-            " step VARCHAR, progress FLOAT NOT NULL, error VARCHAR, created_at DATETIME NOT NULL,"
-            " mode VARCHAR NOT NULL)"
-        ))
-        conn.execute(text(
-            "INSERT INTO job VALUES ('vechi', 'ep.mp4', 'done', NULL, 100.0, NULL,"
-            " '2026-12-01 10:00:00', 'full')"
-        ))
+        conn.execute(
+            text(
+                "CREATE TABLE job (id VARCHAR PRIMARY KEY, filename VARCHAR, status VARCHAR NOT NULL,"
+                " step VARCHAR, progress FLOAT NOT NULL, error VARCHAR, created_at DATETIME NOT NULL,"
+                " mode VARCHAR NOT NULL)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO job VALUES ('vechi', 'ep.mp4', 'done', NULL, 100.0, NULL,"
+                " '2026-12-01 10:00:00', 'full')"
+            )
+        )
     monkeypatch.setattr(db_module, "DB_PATH", db_path)
     monkeypatch.setattr(db_module, "engine", engine)
 

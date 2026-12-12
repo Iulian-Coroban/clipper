@@ -12,7 +12,9 @@ from app.schemas import Clips, Transcript, Word, read_json
 
 FIXTURE = Path(__file__).resolve().parents[2] / "eval" / "fixtures" / "fake_job"
 
-DIALOGUE_RE = re.compile(r"^Dialogue: 0,(\d+:\d\d:\d\d\.\d\d),(\d+:\d\d:\d\d\.\d\d),Default,,0,0,0,,(.*)$")
+DIALOGUE_RE = re.compile(
+    r"^Dialogue: 0,(\d+:\d\d:\d\d\.\d\d),(\d+:\d\d:\d\d\.\d\d),Default,,0,0,0,,(.*)$"
+)
 
 
 def W(w: str, start: float, end: float, speaker: str = "SPK_0") -> Word:
@@ -21,7 +23,9 @@ def W(w: str, start: float, end: float, speaker: str = "SPK_0") -> Word:
 
 def seq(text: str, start: float = 0.0, step: float = 0.3, speaker: str = "SPK_0") -> list[Word]:
     """Cuvinte consecutive, fără pauze între ele."""
-    return [W(t, start + i * step, start + (i + 1) * step, speaker) for i, t in enumerate(text.split())]
+    return [
+        W(t, start + i * step, start + (i + 1) * step, speaker) for i, t in enumerate(text.split())
+    ]
 
 
 def texts(lines: list[list[Word]]) -> list[str]:
@@ -57,7 +61,13 @@ def test_colors_are_bgr() -> None:
 
 @pytest.mark.parametrize(
     ("t", "expected"),
-    [(0, "0:00:00.00"), (1.2, "0:00:01.20"), (61.555, "0:01:01.56"), (3725.5, "1:02:05.50"), (-0.1, "0:00:00.00")],
+    [
+        (0, "0:00:00.00"),
+        (1.2, "0:00:01.20"),
+        (61.555, "0:01:01.56"),
+        (3725.5, "1:02:05.50"),
+        (-0.1, "0:00:00.00"),
+    ],
 )
 def test_format_time(t: float, expected: str) -> None:
     assert subs.format_time(t) == expected
@@ -102,14 +112,22 @@ def test_group_breaks_on_sentence_end() -> None:
 
 def test_group_breaks_on_comma_only_after_min_words() -> None:
     assert texts(subs.group_lines(seq("Da, sigur că da"))) == ["Da, sigur că da"]
-    assert texts(subs.group_lines(seq("Hai să mergem, că plecăm"))) == ["Hai să mergem,", "că plecăm"]
+    assert texts(subs.group_lines(seq("Hai să mergem, că plecăm"))) == [
+        "Hai să mergem,",
+        "că plecăm",
+    ]
 
 
 # ---------------------------------------------------------------- decupare pe clip
 
 
 def test_clip_words_relative_and_clamped() -> None:
-    words = [W("înainte", 0.0, 0.9), W("taiat", 0.9, 1.3), W("mijloc", 2.0, 2.5), W("după", 5.0, 5.5)]
+    words = [
+        W("înainte", 0.0, 0.9),
+        W("taiat", 0.9, 1.3),
+        W("mijloc", 2.0, 2.5),
+        W("după", 5.0, 5.5),
+    ]
     got = subs.clip_words(words, start=1.0, end=3.0)
     assert [(w.w, w.start, w.end) for w in got] == [
         ("taiat", 0.0, pytest.approx(0.3)),

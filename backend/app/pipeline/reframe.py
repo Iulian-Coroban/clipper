@@ -60,7 +60,9 @@ CLIPS_NAME = "clips.json"
 MODEL_PATH = Path(__file__).resolve().parents[2] / "models" / "face_detection_yunet_2023mar.onnx"
 
 SAMPLE_FPS = 4.0
-ANALYSIS_WIDTH = 640  # ffmpeg scalează cadrele; fețele din cadrele largi rămân ~50 px (YuNet: ≥~20 px)
+ANALYSIS_WIDTH = (
+    640  # ffmpeg scalează cadrele; fețele din cadrele largi rămân ~50 px (YuNet: ≥~20 px)
+)
 SCORE_THRESHOLD = 0.7
 MIN_FACE_FRAC = 0.12  # fețe mai mici de 12% din înălțime = overlay-uri / fundal
 MAX_FACE_CENTER_Y = 0.8  # centrul feței în ultima cincime a cadrului = overlay
@@ -126,9 +128,7 @@ def make_detector(frame_w: int, frame_h: int) -> Detector:
 
 def filter_faces(faces: list[Face], src_h: int) -> list[Face]:
     """Scoate fețele prea mici și pe cele din josul cadrului (overlay-uri)."""
-    return [
-        f for f in faces if f.h >= MIN_FACE_FRAC * src_h and f.cy <= MAX_FACE_CENTER_Y * src_h
-    ]
+    return [f for f in faces if f.h >= MIN_FACE_FRAC * src_h and f.cy <= MAX_FACE_CENTER_Y * src_h]
 
 
 def pick_face(faces: list[Face], prev_cx: float | None) -> Face | None:
@@ -227,14 +227,21 @@ def frames_cmd(source: Path, start: float, duration: float, w: int, h: int) -> l
     return [
         "ffmpeg",
         "-nostdin",
-        "-v", "error",
-        "-ss", f"{start:.3f}",
-        "-i", str(source),
-        "-t", f"{duration:.3f}",
+        "-v",
+        "error",
+        "-ss",
+        f"{start:.3f}",
+        "-i",
+        str(source),
+        "-t",
+        f"{duration:.3f}",
         "-an",
-        "-vf", f"fps={SAMPLE_FPS:g},scale={w}:{h}",
-        "-f", "rawvideo",
-        "-pix_fmt", "bgr24",
+        "-vf",
+        f"fps={SAMPLE_FPS:g},scale={w}:{h}",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "bgr24",
         "pipe:1",
     ]
 
@@ -297,9 +304,7 @@ def crop_width(src_w: int, src_h: int) -> int:
     return min(max(2, int(src_h * 9 / 16) // 2 * 2), src_w)
 
 
-def reframe_clip(
-    source: Path, clip: Clip, detector: Detector, src_w: int, src_h: int
-) -> Reframe:
+def reframe_clip(source: Path, clip: Clip, detector: Detector, src_w: int, src_h: int) -> Reframe:
     crop_w = crop_width(src_w, src_h)
     times, samples = sample_frames(source, clip.start, clip.end, detector, src_w, src_h)
     centers = track(samples, src_h)
@@ -309,16 +314,28 @@ def reframe_clip(
     if ratio < MIN_FACE_RATIO:
         log.info(
             "reframe: %s — față în %d/%d cadre (%.0f%%), blur_fallback",
-            clip.id, found, len(centers), 100 * ratio,
+            clip.id,
+            found,
+            len(centers),
+            100 * ratio,
         )
         return Reframe(
-            mode="blur_fallback", src_w=src_w, src_h=src_h, crop_w=crop_w, crop_h=src_h, keyframes=[]
+            mode="blur_fallback",
+            src_w=src_w,
+            src_h=src_h,
+            crop_w=crop_w,
+            crop_h=src_h,
+            keyframes=[],
         )
 
     kfs = keyframes_from_track(times, centers, crop_w, src_w)
     log.info(
         "reframe: %s — față în %d/%d cadre (%.0f%%), %d keyframe-uri",
-        clip.id, found, len(centers), 100 * ratio, len(kfs),
+        clip.id,
+        found,
+        len(centers),
+        100 * ratio,
+        len(kfs),
     )
     return Reframe(
         mode="face", src_w=src_w, src_h=src_h, crop_w=crop_w, crop_h=src_h, keyframes=kfs

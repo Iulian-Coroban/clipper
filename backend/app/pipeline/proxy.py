@@ -49,8 +49,18 @@ PROXY_HEIGHT = 480
 # -forced-idr 1: fără el, h264_nvenc ignoră -force_key_frames și păstrează GOP-ul implicit
 # (250 de cadre, 8,3 s la 30 fps) — seek-ul din editor ar rămâne lent. Măsurat pe ep1.
 NVENC_ARGS = [
-    "-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "30", "-b:v", "0",
-    "-forced-idr", "1",
+    "-c:v",
+    "h264_nvenc",
+    "-preset",
+    "p4",
+    "-rc",
+    "vbr",
+    "-cq",
+    "30",
+    "-b:v",
+    "0",
+    "-forced-idr",
+    "1",
 ]
 X264_ARGS = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "28"]
 ENCODERS: list[tuple[str, list[str]]] = [("h264_nvenc", NVENC_ARGS), ("libx264", X264_ARGS)]
@@ -64,19 +74,30 @@ def proxy_cmd(src: Path, dst: Path, video_args: list[str]) -> list[str]:
     return [
         "ffmpeg",
         "-y",
-        "-v", "error",
-        "-i", str(src),
-        "-map", "0:v:0",
-        "-map", "0:a:0?",
-        "-vf", f"scale=-2:'min({PROXY_HEIGHT},ih)'",
+        "-v",
+        "error",
+        "-i",
+        str(src),
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0?",
+        "-vf",
+        f"scale=-2:'min({PROXY_HEIGHT},ih)'",
         *video_args,
         # Keyframe la fiecare secundă: seek-ul din ClipEditor nu mai decodează un GOP lung.
-        "-force_key_frames", "expr:gte(t,n_forced*1)",
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-b:a", "96k",
-        "-ac", "2",
-        "-movflags", "+faststart",
+        "-force_key_frames",
+        "expr:gte(t,n_forced*1)",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "96k",
+        "-ac",
+        "2",
+        "-movflags",
+        "+faststart",
         str(dst),
     ]
 
@@ -108,7 +129,9 @@ def run(job_dir: Path, settings: Settings, force: bool = False) -> Path | None:
             t0 = time.perf_counter()
             try:
                 run_ffmpeg_with_progress(
-                    proxy_cmd(src, tmp, args), duration, logged_progress(name, None, step="proxy", logger=log)
+                    proxy_cmd(src, tmp, args),
+                    duration,
+                    logged_progress(name, None, step="proxy", logger=log),
                 )
             except subprocess.CalledProcessError as e:
                 tmp.unlink(missing_ok=True)

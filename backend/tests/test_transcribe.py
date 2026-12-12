@@ -72,7 +72,11 @@ ALIGNED = {
                 {"word": "%"},  # nealiniat la final
             ],
         },
-        {"start": 4.0, "end": 5.0, "words": [{"word": " bine ", "start": 4.1, "end": 4.5, "score": 0.9}]},
+        {
+            "start": 4.0,
+            "end": 5.0,
+            "words": [{"word": " bine ", "start": 4.1, "end": 4.5, "score": 0.9}],
+        },
     ]
 }
 
@@ -123,7 +127,11 @@ def test_interpolates_trailing_word_up_to_segment_end() -> None:
 
 
 def test_interpolates_leading_word_from_segment_start() -> None:
-    seg = {"start": 1.0, "end": 2.0, "words": [{"word": "10"}, {"word": "ani", "start": 1.5, "end": 2.0}]}
+    seg = {
+        "start": 1.0,
+        "end": 2.0,
+        "words": [{"word": "10"}, {"word": "ani", "start": 1.5, "end": 2.0}],
+    }
     words = transcribe.interpolate_segment_words(seg)
     assert (words[0]["start"], words[0]["end"]) == (pytest.approx(1.0), pytest.approx(1.5))
 
@@ -172,14 +180,18 @@ def test_build_transcript_keeps_all_words_and_is_monotonic() -> None:
 
 
 def test_build_transcript_skips_empty_tokens_and_empty_segments() -> None:
-    aligned = {"segments": [{"start": 0, "end": 1, "words": [{"word": "  "}]}, {"start": 1, "end": 2}]}
+    aligned = {
+        "segments": [{"start": 0, "end": 1, "words": [{"word": "  "}]}, {"start": 1, "end": 2}]
+    }
     assert transcribe.build_transcript(aligned, duration=2.0).words == []
 
 
 # --- run ---------------------------------------------------------------------
 
 
-def test_run_writes_transcript_with_settings(job_dir: Path, settings: Settings, fake: FakeWhisperX) -> None:
+def test_run_writes_transcript_with_settings(
+    job_dir: Path, settings: Settings, fake: FakeWhisperX
+) -> None:
     transcribe.run(job_dir, settings)
 
     t = read_json(job_dir / "transcript.json", Transcript)
@@ -227,7 +239,9 @@ def test_run_falls_back_to_explicit_romanian_align_model(
     assert (job_dir / "transcript.json").exists()
 
 
-def test_run_uses_cache_unless_forced(job_dir: Path, settings: Settings, fake: FakeWhisperX) -> None:
+def test_run_uses_cache_unless_forced(
+    job_dir: Path, settings: Settings, fake: FakeWhisperX
+) -> None:
     (job_dir / "transcript.json").write_text('{"language": "ro", "duration": 1, "words": []}')
 
     transcribe.run(job_dir, settings)
@@ -251,7 +265,14 @@ def test_run_logs_duration_of_each_substep(
         transcribe.run(job_dir, settings)
 
     text = caplog.text
-    for step in ("load_audio", "load_model", "transcriere", "load_align_model", "aliniere", "total"):
+    for step in (
+        "load_audio",
+        "load_model",
+        "transcriere",
+        "load_align_model",
+        "aliniere",
+        "total",
+    ):
         assert step in text
 
 
@@ -280,7 +301,9 @@ class ProgressWhisperX(FakeWhisperX):
 
         class Model:
             def transcribe(self, audio, batch_size=None, language=None, progress_callback=None):
-                fake.calls.append(("transcribe", (audio,), {"progress_callback": progress_callback}))
+                fake.calls.append(
+                    ("transcribe", (audio,), {"progress_callback": progress_callback})
+                )
                 for pct in (25, 50, 100):
                     time.sleep(fake.step_s)
                     if progress_callback:
@@ -290,8 +313,14 @@ class ProgressWhisperX(FakeWhisperX):
         return Model()
 
     def align(
-        self, segments, model, meta, audio, device,
-        return_char_alignments=False, progress_callback=None,
+        self,
+        segments,
+        model,
+        meta,
+        audio,
+        device,
+        return_char_alignments=False,
+        progress_callback=None,
     ):
         self.calls.append(("align", (), {"progress_callback": progress_callback}))
         if self.fail_align:

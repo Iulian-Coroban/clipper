@@ -86,7 +86,9 @@ def test_camera_cut_jumps_instead_of_panning() -> None:
     after = [k for k in kfs if k.t >= 2.0]
     assert before[-1].t == pytest.approx(2.0 - rf.CUT_EPS_S)
     assert before[-1].x == pytest.approx(600 - 303)
-    assert after[0].x == pytest.approx(1400 - 303)  # fără EMA care să ducă poziția veche în planul nou
+    assert after[0].x == pytest.approx(
+        1400 - 303
+    )  # fără EMA care să ducă poziția veche în planul nou
 
 
 def test_gaps_hold_last_position() -> None:
@@ -117,14 +119,37 @@ def _synthetic_job(tmp_path: Path) -> Path:
     shutil.copytree(FIXTURE, job)
     subprocess.run(
         [
-            "ffmpeg", "-y", "-v", "error",
-            "-f", "lavfi", "-i", "color=c=black:size=1280x720:rate=25:duration=24",
-            "-f", "lavfi", "-i", "color=c=white:size=160x160:rate=25:duration=24",
-            "-f", "lavfi", "-i", "sine=frequency=440:duration=24",
-            "-filter_complex", "[0:v][1:v]overlay=x='100+40*t':y=200:enable='lt(t,15)'[v]",
-            "-map", "[v]", "-map", "2:a",
-            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-shortest",
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:size=1280x720:rate=25:duration=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=white:size=160x160:rate=25:duration=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=24",
+            "-filter_complex",
+            "[0:v][1:v]overlay=x='100+40*t':y=200:enable='lt(t,15)'[v]",
+            "-map",
+            "[v]",
+            "-map",
+            "2:a",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
             str(job / "input.mp4"),
         ],
         check=True,
@@ -199,8 +224,20 @@ def test_reframe_then_render_fake_job(tmp_path: Path, monkeypatch) -> None:
     for t in (1.0, 7.0, 13.0):  # fără reframe, la 13 s pătratul ar fi ieșit din crop-ul pe centru
         frame = subprocess.run(
             [
-                "ffmpeg", "-v", "error", "-ss", str(t), "-i", str(job / "out" / "c1.mp4"),
-                "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-",
+                "ffmpeg",
+                "-v",
+                "error",
+                "-ss",
+                str(t),
+                "-i",
+                str(job / "out" / "c1.mp4"),
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "gray",
+                "-",
             ],
             check=True,
             capture_output=True,
@@ -279,11 +316,28 @@ def test_reframe_reads_av1_source_and_scales_back(tmp_path: Path, monkeypatch) -
     shutil.copytree(FIXTURE, job)
     subprocess.run(
         [
-            "ffmpeg", "-y", "-v", "error",
-            "-f", "lavfi", "-i", "color=c=black:size=1920x1080:rate=25:duration=24",
-            "-f", "lavfi", "-i", "color=c=white:size=160x160:rate=25:duration=24",
-            "-filter_complex", "[0:v][1:v]overlay=x=1500:y=300[v]",
-            "-map", "[v]", "-c:v", "libsvtav1", "-preset", "12", "-pix_fmt", "yuv420p",
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:size=1920x1080:rate=25:duration=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=white:size=160x160:rate=25:duration=24",
+            "-filter_complex",
+            "[0:v][1:v]overlay=x=1500:y=300[v]",
+            "-map",
+            "[v]",
+            "-c:v",
+            "libsvtav1",
+            "-preset",
+            "12",
+            "-pix_fmt",
+            "yuv420p",
             str(job / "original.mp4"),
         ],
         check=True,
@@ -292,8 +346,13 @@ def test_reframe_reads_av1_source_and_scales_back(tmp_path: Path, monkeypatch) -
     write_json(
         job / "meta.json",
         Meta(
-            duration=24.0, width=1920, height=1080, fps=25.0, has_audio=False,
-            codec="av1", source_path="original.mp4",
+            duration=24.0,
+            width=1920,
+            height=1080,
+            fps=25.0,
+            has_audio=False,
+            codec="av1",
+            source_path="original.mp4",
         ),
     )
     monkeypatch.setattr(rf, "make_detector", lambda w, h: BrightBoxDetector())

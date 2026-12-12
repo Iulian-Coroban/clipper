@@ -18,7 +18,15 @@ needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg
 
 def C(id: str = "c1", start: float = 1.0, end: float = 3.0) -> Clip:
     return Clip(
-        id=id, start=start, end=end, segments=[], hook="", caption="", hashtags=[], reason="", score=0.5
+        id=id,
+        start=start,
+        end=end,
+        segments=[],
+        hook="",
+        caption="",
+        hashtags=[],
+        reason="",
+        score=0.5,
     )
 
 
@@ -31,7 +39,9 @@ def eval_x(expr: str, t: float) -> float:
     def _lt(a, b):
         return a < b
 
-    return float(eval(expr.replace("if(", "_if(").replace("lt(", "_lt("), {"_if": _if, "_lt": _lt, "t": t}))
+    return float(
+        eval(expr.replace("if(", "_if(").replace("lt(", "_lt("), {"_if": _if, "_lt": _lt, "t": t})
+    )
 
 
 # ---------------------------------------------------------------- expresii / filtre
@@ -65,7 +75,11 @@ def test_center_crop_filter_for_1080p() -> None:
 
 def test_reframe_filter_scales_keyframes_to_real_input() -> None:
     reframe = Reframe(
-        mode="face", src_w=3840, src_h=2160, crop_w=1216, crop_h=2160,
+        mode="face",
+        src_w=3840,
+        src_h=2160,
+        crop_w=1216,
+        crop_h=2160,
         keyframes=[Keyframe(t=0.0, x=1280.0), Keyframe(t=2.0, x=5000.0)],
     )
     f = render.build_filter(1920, 1080, reframe)
@@ -76,7 +90,9 @@ def test_reframe_filter_scales_keyframes_to_real_input() -> None:
 
 
 def test_blur_fallback_filter() -> None:
-    reframe = Reframe(mode="blur_fallback", src_w=1920, src_h=1080, crop_w=608, crop_h=1080, keyframes=[])
+    reframe = Reframe(
+        mode="blur_fallback", src_w=1920, src_h=1080, crop_w=608, crop_h=1080, keyframes=[]
+    )
     f = render.build_filter(1920, 1080, reframe)
     assert "boxblur" in f and "overlay" in f and f.endswith("[v]")
 
@@ -90,7 +106,9 @@ def test_subs_path_is_escaped(tmp_path: Path) -> None:
 
 
 def test_render_cmd_seeks_before_input() -> None:
-    cmd = render.render_cmd(Path("in.mp4"), Path("out.mp4"), C(start=751.2, end=789.6), "[0:v]null[v]", render.X264_ARGS)
+    cmd = render.render_cmd(
+        Path("in.mp4"), Path("out.mp4"), C(start=751.2, end=789.6), "[0:v]null[v]", render.X264_ARGS
+    )
     assert cmd.index("-ss") < cmd.index("-i")
     assert cmd[cmd.index("-ss") + 1] == "751.2"
     assert cmd[cmd.index("-t") + 1] == "38.4"
@@ -180,33 +198,66 @@ def test_missing_input_raises(tmp_path: Path) -> None:
 
 def _probe(path: Path) -> dict:
     out = subprocess.run(
-        ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
-        check=True, capture_output=True, text=True,
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout
     return json.loads(out)
 
 
 @needs_ffmpeg
 def test_render_fake_job_with_synthetic_video(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(render, "ENCODERS", [("libx264", render.X264_ARGS)])  # determinist, fără GPU
+    monkeypatch.setattr(
+        render, "ENCODERS", [("libx264", render.X264_ARGS)]
+    )  # determinist, fără GPU
     job = tmp_path / "fake job:'x"  # spații, două puncte și apostrof în cale
     shutil.copytree(FIXTURE, job)
     subprocess.run(
         [
-            "ffmpeg", "-y", "-v", "error",
-            "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25:duration=24",
-            "-f", "lavfi", "-i", "sine=frequency=440:duration=24",
-            "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest",
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=1280x720:rate=25:duration=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=24",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-c:a",
+            "aac",
+            "-shortest",
             str(job / "input.mp4"),
         ],
-        check=True, capture_output=True,
+        check=True,
+        capture_output=True,
     )
     subtitles.run(job, Settings())
     (job / "reframe").mkdir()
     write_json(  # c2 cu pan de la stânga la dreapta; c1 rămâne pe centru
         job / "reframe" / "c2.json",
         Reframe(
-            mode="face", src_w=1280, src_h=720, crop_w=404, crop_h=720,
+            mode="face",
+            src_w=1280,
+            src_h=720,
+            crop_w=404,
+            crop_h=720,
             keyframes=[Keyframe(t=0.0, x=0.0), Keyframe(t=8.0, x=876.0)],
         ),
     )
@@ -241,11 +292,29 @@ def test_render_reads_source_from_meta(tmp_path: Path, monkeypatch) -> None:
     shutil.copytree(FIXTURE, job)
     subprocess.run(
         [
-            "ffmpeg", "-y", "-v", "error",
-            "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25:duration=24",
-            "-f", "lavfi", "-i", "sine=frequency=440:duration=24",
-            "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "300k",
-            "-c:a", "libopus", "-shortest",
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=1280x720:rate=25:duration=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=24",
+            "-c:v",
+            "libvpx-vp9",
+            "-deadline",
+            "realtime",
+            "-cpu-used",
+            "8",
+            "-b:v",
+            "300k",
+            "-c:a",
+            "libopus",
+            "-shortest",
             str(job / "original.webm"),
         ],
         check=True,
@@ -254,8 +323,13 @@ def test_render_reads_source_from_meta(tmp_path: Path, monkeypatch) -> None:
     write_json(
         job / "meta.json",
         Meta(
-            duration=24.0, width=1280, height=720, fps=25.0, has_audio=True,
-            codec="vp9", source_path="original.webm",
+            duration=24.0,
+            width=1280,
+            height=720,
+            fps=25.0,
+            has_audio=True,
+            codec="vp9",
+            source_path="original.webm",
         ),
     )
     render.run(job, Settings())
@@ -273,7 +347,9 @@ def test_render_missing_source_is_clear(tmp_path: Path) -> None:
     shutil.copytree(FIXTURE, job)
     write_json(
         job / "meta.json",
-        Meta(duration=24, width=1920, height=1080, fps=25, has_audio=True, source_path="original.mp4"),
+        Meta(
+            duration=24, width=1920, height=1080, fps=25, has_audio=True, source_path="original.mp4"
+        ),
     )
     with pytest.raises(render.RenderError, match="Lipsește sursa"):
         render.run(job, Settings())

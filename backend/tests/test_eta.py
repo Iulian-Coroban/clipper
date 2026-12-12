@@ -20,13 +20,23 @@ def settings(tmp_path: Path) -> Settings:
 def job_dir(tmp_path: Path) -> Path:
     d = tmp_path / "data" / "jobs" / "j1"
     d.mkdir(parents=True)
-    write_json(d / "meta.json", Meta(duration=1200.0, width=3840, height=2160, fps=25, has_audio=True))
+    write_json(
+        d / "meta.json", Meta(duration=1200.0, width=3840, height=2160, fps=25, has_audio=True)
+    )
     return d
 
 
 def _clip(i: int) -> Clip:
     return Clip(
-        id=f"c{i}", start=0, end=20, segments=[], hook="", caption="", hashtags=[], reason="", score=0.5
+        id=f"c{i}",
+        start=0,
+        end=20,
+        segments=[],
+        hook="",
+        caption="",
+        hashtags=[],
+        reason="",
+        score=0.5,
     )
 
 

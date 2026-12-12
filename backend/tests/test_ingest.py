@@ -45,11 +45,27 @@ def _make_video(
     codec: str = "libx264",
 ) -> None:
     """Video sintetic (implicit 2 s, 320x240 la 25 fps, H.264); opțional cu ton sinus stereo."""
-    cmd = ["ffmpeg", "-y", "-v", "error",
-           "-f", "lavfi", "-i", f"testsrc=duration={duration}:size={size}:rate={rate}"]
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        f"testsrc=duration={duration}:size={size}:rate={rate}",
+    ]
     if with_audio:
-        cmd += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={duration}:sample_rate=44100",
-                "-ac", "2", "-c:a", "aac"]
+        cmd += [
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:duration={duration}:sample_rate=44100",
+            "-ac",
+            "2",
+            "-c:a",
+            "aac",
+        ]
     cmd += ["-c:v", codec]
     if codec == "libx264":
         cmd += ["-preset", "ultrafast"]
@@ -376,7 +392,9 @@ def test_ingest_run_reports_audio_progress_and_logs_every_10_percent(
     assert seen[-1] == 1.0
     logged = [r.getMessage() for r in caplog.records if r.getMessage().startswith("ingest: audio ")]
     assert logged == [f"ingest: audio {k}%" for k in range(10, 101, 10)]
-    assert _wav_seconds(job_dir / "audio.wav") == pytest.approx(2.0, abs=0.15)  # ffmpeg-ul real a mers
+    assert _wav_seconds(job_dir / "audio.wav") == pytest.approx(
+        2.0, abs=0.15
+    )  # ffmpeg-ul real a mers
 
 
 @needs_x264
@@ -395,9 +413,7 @@ def test_audio_extraction_failure_is_clear(
 
 
 @needs_x264
-def test_failing_progress_callback_does_not_break_ingest(
-    job_dir: Path, settings: Settings
-) -> None:
+def test_failing_progress_callback_does_not_break_ingest(job_dir: Path, settings: Settings) -> None:
     _make_video(job_dir / "input.mp4", duration=1)
 
     def boom(fraction: float) -> None:
