@@ -21,6 +21,9 @@ fie consecutive. Dacă nu, se încearcă o singură reîncercare (cu eroarea
 trimisă înapoi lui Claude ca tool_result de eroare); clipurile încă
 invalide după reîncercare sunt aruncate, nu tot jobul.
 
+Normalizare (vezi _normalize_clip): hashtag-uri duplicate eliminate, score
+>1 reinterpretat ca scală 0-10, hook prea lung doar loghează un warning.
+
 Dacă selection.json există deja și force=False, pasul este sărit.
 """
 
@@ -50,12 +53,18 @@ CHUNK_OVERLAP_S = 60
 CANDIDATES_PER_CHUNK_HINT = "Propune 4-6 candidați din acest fragment."
 
 SEGMENT_ID_RE = re.compile(r"^S(\d+)$")
+HOOK_MAX_WORDS = 8
 
 # USD per 1M tokeni (input, output) — pentru raportul de cost din selection_stats.json.
+# Singurul loc din proiect unde ținem prețurile: completează aici pe măsură ce
+# confirmăm prețul oficial pentru fiecare model, de pe pagina Anthropic
+# (https://platform.claude.com/docs/en/pricing). NU inventa un preț — pentru
+# un model absent din acest tabel, costul rămâne None (logăm doar tokenii).
 PRICING_PER_MTOK: dict[str, tuple[float, float]] = {
     "claude-opus-5": (5.0, 25.0),
     "claude-sonnet-5": (2.0, 10.0),
     "claude-haiku-4-5": (1.0, 5.0),
+    # claude-haiku-5-5 / claude-sonnet-5-5 / claude-opus-5-5: preț neconfirmat încă.
 }
 
 SUBMIT_CLIPS_TOOL = {
@@ -72,9 +81,13 @@ SUBMIT_CLIPS_TOOL = {
                         "segments": {"type": "array", "items": {"type": "string"}},
                         "hook": {"type": "string"},
                         "caption": {"type": "string"},
-                        "hashtags": {"type": "array", "items": {"type": "string"}},
+                        "hashtags": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "maxItems": 6,
+                        },
                         "reason": {"type": "string"},
-                        "score": {"type": "number"},
+                        "score": {"type": "number", "minimum": 0, "maximum": 1},
                     },
                     "required": ["segments", "hook", "caption", "hashtags", "reason", "score"],
                 },
@@ -174,7 +187,7 @@ def _select_from_chunk(
     messages = [{"role": "user", "content": prompt}]
     response = _call_claude(client, settings.claude_model, messages, calls)
     tool_block = _find_tool_use(response)
-    raw_clips = tool_block.input.get("clips", [])
+    raw_clips = [_normalize_clip(c) for c in tool_block.input.get("clips", [])]
     valid_clips, invalid_clips = _split_valid_invalid(raw_clips, valid_ids)
 
     if invalid_clips:
@@ -194,7 +207,7 @@ def _select_from_chunk(
         )
         retry_response = _call_claude(client, settings.claude_model, messages, calls)
         retry_block = _find_tool_use(retry_response)
-        retry_raw_clips = retry_block.input.get("clips", [])
+        retry_raw_clips = [_normalize_clip(c) for c in retry_block.input.get("clips", [])]
         retry_valid, _retry_still_invalid = _split_valid_invalid(retry_raw_clips, valid_ids)
         valid_clips = valid_clips + retry_valid
 
@@ -215,7 +228,7 @@ def _rank_candidates(
     messages = [{"role": "user", "content": prompt}]
     response = _call_claude(client, settings.claude_model, messages, calls)
     tool_block = _find_tool_use(response)
-    raw_clips = tool_block.input.get("clips", [])
+    raw_clips = [_normalize_clip(c) for c in tool_block.input.get("clips", [])]
     valid_clips, _invalid = _split_valid_invalid(raw_clips, valid_ids)
     return [SelectedClip.model_validate(c) for c in valid_clips]
 
@@ -305,6 +318,36 @@ def _find_tool_use(response):
     if block is None:
         raise RuntimeError("Claude nu a apelat tool-ul submit_clips")
     return block
+
+
+def _normalize_clip(clip: dict) -> dict:
+    """Corectează abateri minore de format fără să arunce clipul.
+
+    - hashtag-uri duplicate (case-insensitive) -> eliminate, ordinea păstrată
+    - score > 1 -> presupunem scală 0-10 (cum a răspuns modelul la testare) și împărțim la 10
+    - hook cu peste HOOK_MAX_WORDS cuvinte -> doar logăm un warning, nu tăiem textul
+    """
+    clip = dict(clip)
+
+    hashtags = clip.get("hashtags") or []
+    seen: set[str] = set()
+    deduped: list[str] = []
+    for tag in hashtags:
+        key = tag.lower()
+        if key not in seen:
+            seen.add(key)
+            deduped.append(tag)
+    clip["hashtags"] = deduped
+
+    score = clip.get("score")
+    if isinstance(score, (int, float)) and score > 1:
+        clip["score"] = score / 10
+
+    hook = clip.get("hook") or ""
+    if len(hook.split()) > HOOK_MAX_WORDS:
+        logger.warning("hook cu peste %d cuvinte: %r", HOOK_MAX_WORDS, hook)
+
+    return clip
 
 
 def _split_valid_invalid(

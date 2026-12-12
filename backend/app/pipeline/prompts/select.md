@@ -24,10 +24,11 @@ Evită clipuri care:
 
 ## Format
 
-- `hook`: maximum 8 cuvinte
+- `hook`: maxim 8 cuvinte, o singură propoziție, fără punct la final
 - `caption`: maximum 150 de caractere
-- `hashtags`: 3–6 hashtag-uri relevante
+- `hashtags`: 3–6 hashtag-uri **unice** (nu repeta același hashtag), cu `#`, fără diacritice
 - `reason`: o propoziție care explică de ce funcționează clipul
+- `score`: un număr între 0 și 1 (0 = clip slab, 1 = clip excelent) — niciodată pe scara 0–10
 - `segments`: lista de ID-uri de segmente **consecutive** care formează clipul (niciodată timpi — timpii se calculează separat, în refine.py)
 
 ## Transcript segmentat

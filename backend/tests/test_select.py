@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from app.config import Settings
 from app.pipeline import select
 from app.schemas import Segment
@@ -159,6 +161,54 @@ def test_estimate_cost_matches_dated_snapshot_model_ids() -> None:
         )
     ]
     assert select._estimate_cost(calls) == 6.0
+
+
+def test_normalize_clip_dedupes_hashtags_case_insensitive() -> None:
+    clip = _valid_clip(["S1"])
+    clip["hashtags"] = ["#Poligraf", "#selly", "#poligraf", "#Selly", "#Nou"]
+
+    normalized = select._normalize_clip(clip)
+
+    assert normalized["hashtags"] == ["#Poligraf", "#selly", "#Nou"]
+
+
+def test_normalize_clip_rescales_score_above_one() -> None:
+    clip = _valid_clip(["S1"])
+    clip["score"] = 9.2
+
+    normalized = select._normalize_clip(clip)
+
+    assert normalized["score"] == pytest.approx(0.92)
+
+
+def test_normalize_clip_leaves_valid_score_unchanged() -> None:
+    clip = _valid_clip(["S1"])
+    clip["score"] = 0.75
+
+    normalized = select._normalize_clip(clip)
+
+    assert normalized["score"] == 0.75
+
+
+def test_normalize_clip_does_not_truncate_long_hook(caplog) -> None:
+    clip = _valid_clip(["S1"])
+    clip["hook"] = "Acesta este un hook mult prea lung cu multe cuvinte in el"
+
+    with caplog.at_level("WARNING"):
+        normalized = select._normalize_clip(clip)
+
+    assert normalized["hook"] == clip["hook"]
+    assert any("hook" in record.message for record in caplog.records)
+
+
+def test_normalize_clip_short_hook_logs_no_warning(caplog) -> None:
+    clip = _valid_clip(["S1"])
+    clip["hook"] = "Un hook scurt"
+
+    with caplog.at_level("WARNING"):
+        select._normalize_clip(clip)
+
+    assert caplog.records == []
 
 
 def test_estimate_cost_is_none_for_unknown_model() -> None:
