@@ -11,16 +11,28 @@ Normalizare: dacă video-ul nu e H.264 sau are înălțimea > 1080, fișierul
 primit e păstrat ca original.<ext>, iar input.mp4 devine o versiune
 re-encodată (H.264 ≤1080p, AAC 160k) — h264_nvenc dacă merge, altfel libx264.
 Pașii următori (reframe, render) lucrează mereu pe input.mp4 normalizat, iar
-meta.json îl descrie pe acesta, nu pe original.
+meta.json îl descrie pe acesta, nu pe original. audio.wav se extrage din
+original (când există), ca Whisper să nu primească audio re-encodat.
+
+Siguranță la întreruperi / rulări paralele:
+  - un lock per job (.ingest.lock): al doilea ingest pe același job eșuează imediat;
+  - encodările scriu într-un temporar unic per proces (input.<pid>.tmp.mp4),
+    verificat cu ffprobe (stream-uri, codec, durată) înainte de rename;
+  - cât timp există original.*, un input.mp4 incomplet/corupt e refăcut din original.
 
 Dacă meta.json și audio.wav există deja și force=False, pasul este sărit.
 """
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
+import os
 import subprocess
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
 
@@ -33,6 +45,10 @@ INPUT_NAME = "input.mp4"
 META_NAME = "meta.json"
 AUDIO_NAME = "audio.wav"
 ORIGINAL_STEM = "original"
+LOCK_NAME = ".ingest.lock"
+
+# Toleranța la durată între original și input.mp4 normalizat (max cu 1% din durată).
+DURATION_TOLERANCE_S = 1.0
 
 MAX_HEIGHT = 1080
 TARGET_CODEC = "h264"
@@ -41,6 +57,7 @@ TARGET_CODEC = "h264"
 _SCALE_FILTER = f"scale=-2:'min({MAX_HEIGHT},ih)'"
 _NVENC_ARGS = ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "21", "-b:v", "0"]
 _X264_ARGS = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21"]
+ENCODERS: list[tuple[str, list[str]]] = [("h264_nvenc", _NVENC_ARGS), ("libx264", _X264_ARGS)]
 
 
 class IngestError(RuntimeError):
@@ -118,6 +135,70 @@ def _find_original(job_dir: Path) -> Path | None:
     return next(iter(sorted(job_dir.glob(f"{ORIGINAL_STEM}.*"))), None)
 
 
+def _tmp_path(dst: Path) -> Path:
+    """Fișier temporar lângă dst, unic per proces: două rulări nu scriu niciodată în același fișier."""
+    return dst.with_name(f"{dst.stem}.{os.getpid()}.tmp{dst.suffix}")
+
+
+@contextmanager
+def _job_lock(job_dir: Path) -> Iterator[None]:
+    """Un singur ingest pe job o dată; al doilea eșuează imediat, nu se suprapune."""
+    with open(job_dir / LOCK_NAME, "w") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as e:
+            raise IngestError(f"Alt ingest rulează deja pe {job_dir}.") from e
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def _remove_stale_tmp(job_dir: Path) -> None:
+    """Șterge temporarele rămase de la rulări întrerupte (apelat doar cu lock-ul luat)."""
+    for tmp in job_dir.glob("*.tmp.*"):
+        log.warning("ingest: șterg fișierul temporar rămas %s", tmp.name)
+        tmp.unlink(missing_ok=True)
+
+
+def _duration(info: dict) -> float | None:
+    raw = info.get("format", {}).get("duration")
+    if raw is None:
+        video = _video_stream(info)
+        raw = video.get("duration") if video else None
+    try:
+        return float(raw) if raw is not None else None
+    except ValueError:
+        return None
+
+
+def _has_audio(info: dict) -> bool:
+    return any(s.get("codec_type") == "audio" for s in info.get("streams", []))
+
+
+def check_normalized(path: Path, src_info: dict) -> tuple[dict | None, str]:
+    """Verifică dacă `path` e o normalizare completă a sursei descrise de `src_info`.
+
+    Întoarce (ffprobe-ul lui path, "") dacă e în regulă, altfel (None, motivul).
+    Prinde fișierele parțiale/corupte: fără moov, fără stream-uri, durată mai scurtă.
+    """
+    try:
+        info = probe(path)
+    except IngestError as e:
+        return None, str(e)
+    video = _video_stream(info)
+    if video is None:
+        return None, "nu are stream video"
+    if needs_normalize(info):
+        return None, f"nu e H.264 ≤{MAX_HEIGHT}p ({video.get('codec_name')}, {video.get('height')}p)"
+    if _has_audio(src_info) and not _has_audio(info):
+        return None, "a pierdut stream-ul audio"
+    src_d, d = _duration(src_info), _duration(info)
+    if src_d is not None and (d is None or abs(d - src_d) > max(DURATION_TOLERANCE_S, 0.01 * src_d)):
+        return None, f"durata {d}s nu se potrivește cu originalul ({src_d:.2f}s)"
+    return info, ""
+
+
 def _encode_cmd(src: Path, dst: Path, video_args: list[str]) -> list[str]:
     return [
         "ffmpeg",
@@ -136,63 +217,83 @@ def _encode_cmd(src: Path, dst: Path, video_args: list[str]) -> list[str]:
     ]
 
 
-def normalize(src: Path, dst: Path) -> str:
-    """Re-encodează src în dst (H.264 ≤1080p + AAC 160k); întoarce encoderul folosit.
+def normalize(src: Path, dst: Path, src_info: dict | None = None) -> tuple[str, dict]:
+    """Re-encodează src în dst (H.264 ≤1080p + AAC 160k); întoarce (encoder, ffprobe dst).
 
-    Încearcă h264_nvenc; dacă eșuează (build fără nvenc, fără GPU, driver vechi),
-    reia cu libx264. Scrie într-un fișier temporar și redenumește doar la final.
+    Încearcă h264_nvenc; dacă eșuează (build fără nvenc, fără GPU, driver vechi) sau
+    produce un fișier incomplet, reia cu libx264. Scrie într-un temporar unic per proces,
+    îl verifică și abia apoi îl redenumește în dst (rename atomic pe același disc).
     """
-    tmp = dst.with_name(dst.stem + ".tmp" + dst.suffix)
+    if src.resolve() == dst.resolve():
+        raise IngestError(f"Normalizarea nu poate citi și scrie același fișier: {src}")
+    if src_info is None:
+        src_info = probe(src)
+
+    tmp = _tmp_path(dst)
     errors: list[str] = []
-    for name, args in (("h264_nvenc", _NVENC_ARGS), ("libx264", _X264_ARGS)):
+    for name, args in ENCODERS:
+        t0 = time.perf_counter()
         try:
-            subprocess.run(
-                _encode_cmd(src, tmp, args), check=True, capture_output=True, text=True
-            )
+            subprocess.run(_encode_cmd(src, tmp, args), check=True, capture_output=True, text=True)
         except subprocess.CalledProcessError as e:
             tmp.unlink(missing_ok=True)
             errors.append(f"{name}: {e.stderr.strip()}")
             log.warning("ingest: encodarea cu %s a eșuat, încerc următorul encoder", name)
             continue
+        info, reason = check_normalized(tmp, src_info)
+        if info is None:
+            tmp.unlink(missing_ok=True)
+            errors.append(f"{name}: output invalid — {reason}")
+            log.warning("ingest: outputul %s e invalid (%s), încerc următorul encoder", name, reason)
+            continue
         tmp.replace(dst)
-        return name
+        log.info("ingest: normalizat cu %s în %.1fs", name, time.perf_counter() - t0)
+        return name, info
     raise IngestError("Normalizarea video-ului a eșuat:\n" + "\n".join(errors))
 
 
-def prepare_input(job_dir: Path) -> tuple[Path, dict]:
-    """Asigură că job_dir/input.mp4 e H.264 ≤1080p; întoarce calea și ffprobe-ul lui.
+def prepare_input(job_dir: Path) -> tuple[Path, dict, Path]:
+    """Asigură că job_dir/input.mp4 e H.264 ≤1080p.
+
+    Întoarce (input.mp4, ffprobe-ul lui, sursa audio). Sursa audio e originalul
+    când există — audio-ul pentru Whisper nu trece prin re-encodarea AAC.
 
     Dacă inputul trebuie normalizat, e redenumit întâi în original.<ext>, apoi
-    encodat înapoi în input.mp4. Dacă un rulaj anterior s-a oprit la mijloc
-    (există original.* dar nu input.mp4), reia encodarea din original.
+    encodat într-un temporar și redenumit în input.mp4. Cât timp există
+    original.*, input.mp4 e doar un fișier derivat: dacă lipsește sau e
+    incomplet/corupt (de la o rulare întreruptă), e refăcut din original.
     """
     video = job_dir / INPUT_NAME
+    original = _find_original(job_dir)
 
-    if not video.exists():
-        original = _find_original(job_dir)
-        if original is None:
+    if original is None:
+        if not video.exists():
             raise IngestError(f"Lipsește fișierul de intrare: {video}")
-        log.info("ingest: reiau normalizarea din %s", original)
-    else:
         info = probe(video)
         if not needs_normalize(info):
-            return video, info
+            return video, info, video
         original = job_dir / f"{ORIGINAL_STEM}{video.suffix or '.mp4'}"
-        if original.exists():
-            raise IngestError(
-                f"{original} există deja, dar {video} nu e normalizat — nu suprascriu originalul."
-            )
         video.replace(original)
         log.info("ingest: %s păstrat ca %s, normalizez", INPUT_NAME, original.name)
+        src_info = info
+    else:
+        src_info = probe(original)
+        if video.exists():
+            info, reason = check_normalized(video, src_info)
+            if info is not None:
+                return video, info, original
+            log.warning("ingest: %s e invalid (%s), îl refac din %s", video.name, reason, original.name)
+            video.unlink()
+        else:
+            log.info("ingest: reiau normalizarea din %s", original.name)
 
-    encoder = normalize(original, video)
-    log.info("ingest: input.mp4 normalizat cu %s", encoder)
-    return video, probe(video)
+    _, info = normalize(original, video, src_info)
+    return video, info, original
 
 
 def extract_audio(video: Path, out_wav: Path) -> None:
     """Extrage audio mono 16 kHz PCM s16le (formatul preferat de Whisper)."""
-    tmp = out_wav.with_name(out_wav.stem + ".tmp.wav")
+    tmp = _tmp_path(out_wav)
     try:
         subprocess.run(
             [
@@ -200,6 +301,7 @@ def extract_audio(video: Path, out_wav: Path) -> None:
                 "-y",
                 "-v", "error",
                 "-i", str(video),
+                "-map", "0:a:0",
                 "-vn",
                 "-ac", "1",
                 "-ar", "16000",
@@ -212,7 +314,7 @@ def extract_audio(video: Path, out_wav: Path) -> None:
         )
     except subprocess.CalledProcessError as e:
         tmp.unlink(missing_ok=True)
-        raise IngestError(f"Extragerea audio a eșuat: {e.stderr.strip()}") from e
+        raise IngestError(f"Extragerea audio din {video.name} a eșuat: {e.stderr.strip()}") from e
     # Redenumim doar la final, ca un audio.wav parțial să nu păcălească cache-ul.
     tmp.replace(out_wav)
 
@@ -225,17 +327,24 @@ def run(job_dir: Path, settings: Settings, force: bool = False) -> None:
         log.info("ingest: %s și %s există, sar pasul", meta_path, audio_path)
         return
 
-    video, info = prepare_input(job_dir)
+    with _job_lock(job_dir):
+        _remove_stale_tmp(job_dir)
+        video, info, audio_src = prepare_input(job_dir)
 
-    meta = meta_from_probe(info)
-    if not meta.has_audio:
-        raise IngestError(
-            f"{video} nu are stream audio — Clipper are nevoie de vorbire ca să aleagă clipurile."
-        )
+        meta = meta_from_probe(info)
+        if not meta.has_audio:
+            raise IngestError(
+                f"{video} nu are stream audio — Clipper are nevoie de vorbire ca să aleagă clipurile."
+            )
 
-    extract_audio(video, audio_path)
-    # meta.json se scrie ultimul: dacă există, audio.wav e deja complet.
-    write_json(meta_path, meta)
+        extract_audio(audio_src, audio_path)
+        # meta.json se scrie ultimul: dacă există, audio.wav e deja complet.
+        write_json(meta_path, meta)
     log.info(
-        "ingest: %.1fs, %dx%d, %.3f fps", meta.duration, meta.width, meta.height, meta.fps
+        "ingest: %.1fs, %dx%d, %.3f fps, audio din %s",
+        meta.duration,
+        meta.width,
+        meta.height,
+        meta.fps,
+        audio_src.name,
     )
