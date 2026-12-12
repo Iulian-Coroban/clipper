@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import fcntl
+import logging
+import os
 import shutil
+import stat
 import subprocess
+import sys
 import wave
 from pathlib import Path
 
@@ -9,7 +14,7 @@ import pytest
 
 from app.config import Settings
 from app.pipeline import ingest
-from app.schemas import Meta, read_json
+from app.schemas import Meta, read_json, write_json
 
 pytestmark = pytest.mark.skipif(
     shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
@@ -54,16 +59,6 @@ def _make_video(
     subprocess.run(cmd, check=True)
 
 
-def _video_stream(path: Path) -> dict:
-    info = ingest.probe(path)
-    return next(s for s in info["streams"] if s["codec_type"] == "video")
-
-
-def _audio_stream(path: Path) -> dict:
-    info = ingest.probe(path)
-    return next(s for s in info["streams"] if s["codec_type"] == "audio")
-
-
 @pytest.fixture
 def settings() -> Settings:
     return Settings()
@@ -76,6 +71,40 @@ def job_dir(tmp_path: Path) -> Path:
     return d
 
 
+def _wav_seconds(path: Path) -> float:
+    with wave.open(str(path)) as wav:
+        assert wav.getnchannels() == 1
+        assert wav.getframerate() == 16000
+        assert wav.getsampwidth() == 2  # pcm_s16le
+        return wav.getnframes() / wav.getframerate()
+
+
+class _Spy:
+    """Înregistrează comenzile ffmpeg/ffprobe fără să le schimbe.
+
+    Doar Popen: subprocess.run trece și el prin Popen, deci fiecare comandă apare o dată.
+    """
+
+    def __init__(self, monkeypatch) -> None:
+        self.calls: list[list[str]] = []
+        real_popen = subprocess.Popen
+        spy = self
+
+        class Popen(real_popen):  # type: ignore[misc,valid-type]
+            def __init__(self, cmd, *a, **k):
+                spy.calls.append(list(cmd))
+                super().__init__(cmd, *a, **k)
+
+        monkeypatch.setattr(ingest.subprocess, "Popen", Popen)
+
+    @property
+    def tools(self) -> list[str]:
+        return [c[0] for c in self.calls]
+
+
+# --- comportament de bază ----------------------------------------------------
+
+
 @needs_x264
 def test_ingest_writes_meta_and_audio(job_dir: Path, settings: Settings) -> None:
     _make_video(job_dir / "input.mp4")
@@ -83,23 +112,18 @@ def test_ingest_writes_meta_and_audio(job_dir: Path, settings: Settings) -> None
     ingest.run(job_dir, settings)
 
     meta = read_json(job_dir / "meta.json", Meta)
-    assert meta.width == 320
-    assert meta.height == 240
+    assert (meta.width, meta.height) == (320, 240)
     assert meta.fps == pytest.approx(25.0)
     assert meta.duration == pytest.approx(2.0, abs=0.1)
     assert meta.has_audio is True
-
-    with wave.open(str(job_dir / "audio.wav")) as wav:
-        assert wav.getnchannels() == 1
-        assert wav.getframerate() == 16000
-        assert wav.getsampwidth() == 2  # pcm_s16le
-        assert wav.getnframes() / wav.getframerate() == pytest.approx(2.0, abs=0.1)
-
-    assert not (job_dir / "audio.tmp.wav").exists()
+    assert meta.codec == "h264"
+    assert meta.source_path == "input.mp4"
+    assert _wav_seconds(job_dir / "audio.wav") == pytest.approx(2.0, abs=0.1)
+    assert list(job_dir.glob("*.tmp.*")) == []
 
 
 def test_ingest_without_audio_fails_clearly(job_dir: Path, settings: Settings) -> None:
-    # mpeg4 e în orice build ffmpeg; inputul se normalizează, apoi eșuează pe lipsa audio.
+    # mpeg4 e în orice build ffmpeg.
     _make_video(job_dir / "input.mp4", with_audio=False, codec="mpeg4")
 
     with pytest.raises(ingest.IngestError, match="nu are stream audio"):
@@ -119,20 +143,12 @@ def test_ingest_cache_and_force(job_dir: Path, settings: Settings, monkeypatch) 
     _make_video(job_dir / "input.mp4")
     ingest.run(job_dir, settings)
 
-    calls: list[list[str]] = []
-    real_run = subprocess.run
-
-    def spy(cmd, *args, **kwargs):
-        calls.append(cmd)
-        return real_run(cmd, *args, **kwargs)
-
-    monkeypatch.setattr(ingest.subprocess, "run", spy)
-
+    spy = _Spy(monkeypatch)
     ingest.run(job_dir, settings)  # cache: nu rulează nimic
-    assert calls == []
+    assert spy.calls == []
 
     ingest.run(job_dir, settings, force=True)
-    assert [c[0] for c in calls] == ["ffprobe", "ffmpeg"]
+    assert spy.tools == ["ffprobe", "ffmpeg"]  # probe + audio
 
 
 @pytest.mark.parametrize(
@@ -143,11 +159,11 @@ def test_parse_rate(rate, expected) -> None:
     assert ingest._parse_rate(rate) == pytest.approx(expected)
 
 
-# --- normalizare -----------------------------------------------------------
+# --- fără re-encodare ----------------------------------------------------------
 
 
 @needs_x264
-def test_h264_1080_or_less_is_left_alone(job_dir: Path, settings: Settings) -> None:
+def test_h264_1080_or_less_stays_input(job_dir: Path, settings: Settings) -> None:
     src = job_dir / "input.mp4"
     _make_video(src)
     before = src.read_bytes()
@@ -160,152 +176,91 @@ def test_h264_1080_or_less_is_left_alone(job_dir: Path, settings: Settings) -> N
 
 @needs_x264
 @needs_vp9
-def test_vp9_input_is_normalized(job_dir: Path, settings: Settings) -> None:
+def test_vp9_source_is_kept_as_original_without_reencode(
+    job_dir: Path, settings: Settings, monkeypatch
+) -> None:
     src = job_dir / "input.mp4"
     _make_video(src, codec="libvpx-vp9")
     before = src.read_bytes()
+    spy = _Spy(monkeypatch)
 
     ingest.run(job_dir, settings)
 
     original = job_dir / "original.mp4"
     assert original.read_bytes() == before
-    assert _video_stream(original)["codec_name"] == "vp9"
-
-    v = _video_stream(src)
-    assert v["codec_name"] == "h264"
-    assert (v["width"], v["height"]) == (320, 240)  # nu mărim inputurile mici
-    assert v["pix_fmt"] == "yuv420p"
-    a = _audio_stream(src)
-    assert a["codec_name"] == "aac"
-
+    assert not src.exists()  # input.mp4 = „îl poate reda browserul”; VP9 nu intră aici
     meta = read_json(job_dir / "meta.json", Meta)
+    assert (meta.codec, meta.source_path) == ("vp9", "original.mp4")
     assert (meta.width, meta.height) == (320, 240)
-    assert meta.fps == pytest.approx(25.0)
-    assert meta.duration == pytest.approx(2.0, abs=0.15)
-    assert meta.has_audio is True
-    assert (job_dir / "audio.wav").exists()
-    assert list(job_dir.glob("*.tmp.*")) == []
+    assert _wav_seconds(job_dir / "audio.wav") == pytest.approx(2.0, abs=0.15)
+    # Nicio encodare video: singurul ffmpeg e extragerea audio, direct din original.
+    ffmpeg_cmds = [c for c in spy.calls if c[0] == "ffmpeg"]
+    assert len(ffmpeg_cmds) == 1
+    assert "-c:v" not in ffmpeg_cmds[0]
+    assert ffmpeg_cmds[0][ffmpeg_cmds[0].index("-i") + 1] == str(original)
 
 
 @needs_x264
-def test_4k_h264_input_is_scaled_to_1080(job_dir: Path, settings: Settings) -> None:
-    src = job_dir / "input.mp4"
-    _make_video(src, size="3840x2160", duration=0.5, rate=10)
-
-    ingest.run(job_dir, settings)
-
-    assert _video_stream(job_dir / "original.mp4")["height"] == 2160
-    v = _video_stream(src)
-    assert v["codec_name"] == "h264"
-    assert (v["width"], v["height"]) == (1920, 1080)
-
-    meta = read_json(job_dir / "meta.json", Meta)
-    assert (meta.width, meta.height) == (1920, 1080)
-    assert meta.fps == pytest.approx(10.0)
-
-
-@needs_x264
-def test_odd_aspect_gets_even_width(job_dir: Path, settings: Settings) -> None:
-    # 1002x1350 -> ~802x1080; lățimea trebuie să rămână pară pentru yuv420p.
-    _make_video(job_dir / "input.mp4", size="1002x1350", duration=0.5, rate=10)
+def test_4k_source_meta_describes_source(job_dir: Path, settings: Settings) -> None:
+    _make_video(job_dir / "input.mp4", size="3840x2160", duration=0.5, rate=10)
 
     ingest.run(job_dir, settings)
 
     meta = read_json(job_dir / "meta.json", Meta)
-    assert meta.height == 1080
-    assert meta.width % 2 == 0
-
-
-@needs_x264
-@needs_vp9
-def test_falls_back_to_libx264_when_nvenc_fails(
-    job_dir: Path, settings: Settings, monkeypatch
-) -> None:
-    _make_video(job_dir / "input.mp4", codec="libvpx-vp9", duration=1)
-
-    encoders: list[str] = []
-    real_encode = ingest.run_ffmpeg_with_progress
-
-    def fake_encode(cmd, *args, **kwargs):
-        if "h264_nvenc" in cmd:
-            encoders.append("h264_nvenc")
-            raise subprocess.CalledProcessError(1, cmd, stderr="No NVENC capable devices found")
-        encoders.append("libx264")
-        return real_encode(cmd, *args, **kwargs)
-
-    monkeypatch.setattr(ingest, "run_ffmpeg_with_progress", fake_encode)
-
-    ingest.run(job_dir, settings)
-
-    assert encoders == ["h264_nvenc", "libx264"]
-    assert _video_stream(job_dir / "input.mp4")["codec_name"] == "h264"
-    assert not (job_dir / "input.tmp.mp4").exists()
-
-
-@needs_vp9
-def test_all_encoders_fail_keeps_original(
-    job_dir: Path, settings: Settings, monkeypatch
-) -> None:
-    _make_video(job_dir / "input.mp4", codec="libvpx-vp9", duration=1)
-
-    def fake_encode(cmd, *args, **kwargs):
-        raise subprocess.CalledProcessError(1, cmd, stderr="boom")
-
-    monkeypatch.setattr(ingest, "run_ffmpeg_with_progress", fake_encode)
-
-    with pytest.raises(ingest.IngestError, match="Normalizarea"):
-        ingest.run(job_dir, settings)
-
-    assert (job_dir / "original.mp4").exists()
+    assert (meta.width, meta.height, meta.fps) == (3840, 2160, 10.0)
+    assert (meta.codec, meta.source_path) == ("h264", "original.mp4")
     assert not (job_dir / "input.mp4").exists()
-    assert not (job_dir / "meta.json").exists()
 
 
 @needs_x264
 @needs_vp9
-def test_resumes_from_original_after_interrupted_encode(
-    job_dir: Path, settings: Settings
-) -> None:
-    # Simulează un rulaj întrerupt: originalul a fost mutat, input.mp4 nu a apucat să apară.
+def test_rerun_uses_existing_original(job_dir: Path, settings: Settings) -> None:
     _make_video(job_dir / "original.mp4", codec="libvpx-vp9", duration=1)
 
     ingest.run(job_dir, settings)
 
-    assert _video_stream(job_dir / "input.mp4")["codec_name"] == "h264"
-    assert _video_stream(job_dir / "original.mp4")["codec_name"] == "vp9"
+    assert read_json(job_dir / "meta.json", Meta).source_path == "original.mp4"
+    assert not (job_dir / "input.mp4").exists()
+
+
+# --- source_video: ce citesc reframe și render -----------------------------------
+
+
+def _meta(**kw) -> Meta:
+    base = {"duration": 10.0, "width": 3840, "height": 2160, "fps": 25.0, "has_audio": True}
+    return Meta(**(base | kw))
+
+
+def test_source_video_from_meta(job_dir: Path) -> None:
+    (job_dir / "original.mp4").write_bytes(b"x")
+    write_json(job_dir / "meta.json", _meta(codec="av1", source_path="original.mp4"))
+    assert ingest.source_video(job_dir) == (job_dir / "original.mp4", 3840, 2160)
+
+
+def test_source_video_legacy_meta_uses_normalized_input(job_dir: Path) -> None:
+    # Joburi vechi (ex. ep1): meta descrie input.mp4 normalizat, original.mp4 e 4K.
+    (job_dir / "original.mp4").write_bytes(b"x")
+    (job_dir / "input.mp4").write_bytes(b"x")
+    write_json(job_dir / "meta.json", _meta(width=1920, height=1080))
+    assert ingest.source_video(job_dir) == (job_dir / "input.mp4", 1920, 1080)
+
+
+def test_source_video_missing_file_is_clear(job_dir: Path) -> None:
+    write_json(job_dir / "meta.json", _meta(source_path="original.mp4"))
+    with pytest.raises(ingest.IngestError, match="Lipsește sursa"):
+        ingest.source_video(job_dir)
 
 
 @needs_x264
-@needs_vp9
-def test_force_does_not_reencode_normalized_input(
-    job_dir: Path, settings: Settings, monkeypatch
-) -> None:
-    _make_video(job_dir / "input.mp4", codec="libvpx-vp9", duration=1)
-    ingest.run(job_dir, settings)
-    original_before = (job_dir / "original.mp4").read_bytes()
-
-    calls: list[list[str]] = []
-    real_run = subprocess.run
-
-    def spy(cmd, *args, **kwargs):
-        calls.append(cmd)
-        return real_run(cmd, *args, **kwargs)
-
-    monkeypatch.setattr(ingest.subprocess, "run", spy)
-
-    ingest.run(job_dir, settings, force=True)
-
-    # probe original + probe input + audio, fără re-encode
-    assert [c[0] for c in calls] == ["ffprobe", "ffprobe", "ffmpeg"]
-    assert (job_dir / "original.mp4").read_bytes() == original_before
+def test_source_video_without_meta_probes(job_dir: Path) -> None:
+    _make_video(job_dir / "input.mp4", size="640x360", duration=0.5)
+    assert ingest.source_video(job_dir) == (job_dir / "input.mp4", 640, 360)
 
 
-# --- siguranță: rulări paralele, fișiere parțiale, sursa audio ---------------
+# --- siguranță: rulări paralele, temporare -------------------------------------
 
 
 def test_second_ingest_on_same_job_fails_fast(job_dir: Path, settings: Settings) -> None:
-    import fcntl
-
     _make_video(job_dir / "input.mp4", codec="mpeg4", duration=1)
     with open(job_dir / ingest.LOCK_NAME, "w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)  # simulează un ingest care rulează
@@ -315,90 +270,21 @@ def test_second_ingest_on_same_job_fails_fast(job_dir: Path, settings: Settings)
 
 
 def test_tmp_names_are_unique_per_process(tmp_path: Path) -> None:
-    tmp = ingest._tmp_path(tmp_path / "input.mp4")
+    tmp = ingest._tmp_path(tmp_path / "audio.wav")
     assert tmp.parent == tmp_path
-    assert tmp.name == f"input.{__import__('os').getpid()}.tmp.mp4"
-
-
-def test_normalize_refuses_same_file(tmp_path: Path) -> None:
-    f = tmp_path / "input.mp4"
-    f.write_bytes(b"x")
-    with pytest.raises(ingest.IngestError, match="același fișier"):
-        ingest.normalize(f, tmp_path / "." / "input.mp4", src_info={})
+    assert tmp.name == f"audio.{os.getpid()}.tmp.wav"
 
 
 @needs_x264
-@needs_vp9
-def test_corrupt_input_is_rebuilt_from_original(job_dir: Path, settings: Settings) -> None:
-    # Ce a rămas pe ep1: original.mp4 bun, input.mp4 cu antet mp4 dar fără stream-uri.
-    _make_video(job_dir / "original.mp4", codec="libvpx-vp9", duration=1)
-    (job_dir / "input.mp4").write_bytes(b"\x00\x00\x00\x20ftypisom" + b"\x00" * 1000)
-    (job_dir / "input.4242.tmp.mp4").write_bytes(b"junk")  # temporar rămas de la alt proces
+def test_stale_ingest_tmp_removed_but_not_proxy(job_dir: Path, settings: Settings) -> None:
+    _make_video(job_dir / "input.mp4", duration=1)
+    (job_dir / "audio.4242.tmp.wav").write_bytes(b"junk")
+    (job_dir / "proxy.4243.tmp.mp4").write_bytes(b"in lucru")  # alt proces scrie proxy-ul
 
     ingest.run(job_dir, settings)
 
-    assert _video_stream(job_dir / "input.mp4")["codec_name"] == "h264"
-    assert _audio_stream(job_dir / "input.mp4")["codec_name"] == "aac"
-    assert list(job_dir.glob("*.tmp.*")) == []
-    assert read_json(job_dir / "meta.json", Meta).has_audio is True
-
-
-@needs_x264
-@needs_vp9
-def test_truncated_input_is_rebuilt_from_original(job_dir: Path, settings: Settings) -> None:
-    _make_video(job_dir / "original.mp4", codec="libvpx-vp9", duration=2)
-    _make_video(job_dir / "input.mp4", duration=0.5)  # H.264 valid, dar doar un sfert din durată
-
-    ingest.run(job_dir, settings)
-
-    assert read_json(job_dir / "meta.json", Meta).duration == pytest.approx(2.0, abs=0.15)
-
-
-@needs_x264
-@needs_vp9
-def test_incomplete_nvenc_output_falls_back_to_x264(
-    job_dir: Path, settings: Settings, monkeypatch
-) -> None:
-    _make_video(job_dir / "input.mp4", codec="libvpx-vp9", duration=2)
-    real_encode = ingest.run_ffmpeg_with_progress
-    encoders: list[str] = []
-
-    def fake_encode(cmd, *args, **kwargs):
-        if "h264_nvenc" in cmd:
-            # „reușește”, dar scrie doar 0,3 s — ca un fișier stricat de o scriere paralelă
-            encoders.append("h264_nvenc")
-            i = cmd.index("h264_nvenc")
-            cmd = cmd[:i] + ["libx264", "-t", "0.3"] + cmd[i + 1 :]
-        else:
-            encoders.append("libx264")
-        return real_encode(cmd, *args, **kwargs)
-
-    monkeypatch.setattr(ingest, "run_ffmpeg_with_progress", fake_encode)
-    ingest.run(job_dir, settings)
-
-    assert encoders == ["h264_nvenc", "libx264"]
-    assert read_json(job_dir / "meta.json", Meta).duration == pytest.approx(2.0, abs=0.15)
-    assert list(job_dir.glob("*.tmp.*")) == []
-
-
-@needs_x264
-@needs_vp9
-def test_audio_is_extracted_from_original(
-    job_dir: Path, settings: Settings, monkeypatch
-) -> None:
-    _make_video(job_dir / "input.mp4", codec="libvpx-vp9", duration=1)
-    real_run = subprocess.run
-    calls: list[list[str]] = []
-
-    def spy(cmd, *args, **kwargs):
-        calls.append(cmd)
-        return real_run(cmd, *args, **kwargs)
-
-    monkeypatch.setattr(ingest.subprocess, "run", spy)
-    ingest.run(job_dir, settings)
-
-    audio_cmd = next(c for c in calls if "pcm_s16le" in c)
-    assert audio_cmd[audio_cmd.index("-i") + 1] == str(job_dir / "original.mp4")
+    assert not (job_dir / "audio.4242.tmp.wav").exists()
+    assert (job_dir / "proxy.4243.tmp.mp4").exists()
 
 
 # --- progres: ffmpeg fals pe PATH -------------------------------------------
@@ -431,10 +317,6 @@ if real:
 
 @pytest.fixture
 def fake_ffmpeg(tmp_path: Path, monkeypatch) -> Path:
-    import os
-    import stat
-    import sys
-
     real = shutil.which("ffmpeg")
     bin_dir = tmp_path / "fakebin"
     bin_dir.mkdir()
@@ -479,45 +361,44 @@ def test_ffmpeg_failure_with_lots_of_stderr_does_not_hang(fake_ffmpeg: Path, mon
 
 @needs_x264
 @needs_vp9
-def test_ingest_run_reports_progress_and_logs_every_10_percent(
+def test_ingest_run_reports_audio_progress_and_logs_every_10_percent(
     job_dir: Path, settings: Settings, fake_ffmpeg: Path, monkeypatch, caplog
 ) -> None:
-    import logging
-
     _make_video(job_dir / "input.mp4", codec="libvpx-vp9", duration=2)
     monkeypatch.setenv("FAKE_FFMPEG_DURATION", "2")
-    monkeypatch.setattr(ingest, "ENCODERS", [("libx264", ingest._X264_ARGS)])
     seen: list[float] = []
 
     with caplog.at_level(logging.INFO, logger="app.pipeline.ingest"):
         ingest.run(job_dir, settings, on_progress=seen.append)
 
     assert seen == sorted(seen)
-    assert seen[-2] == pytest.approx(ingest.NORMALIZE_SHARE)  # normalizarea completă
-    assert seen[-1] == 1.0  # + extragerea audio
-    logged = [r.getMessage() for r in caplog.records if r.getMessage().startswith("ingest: libx264 ")]
-    assert logged == [f"ingest: libx264 {k}%" for k in range(10, 101, 10)]
-    assert _video_stream(job_dir / "input.mp4")["codec_name"] == "h264"  # ffmpeg-ul real a mers
-
-
-@needs_x264
-def test_ingest_run_without_normalize_reports_done(
-    job_dir: Path, settings: Settings
-) -> None:
-    _make_video(job_dir / "input.mp4")
-    seen: list[float] = []
-    ingest.run(job_dir, settings, on_progress=seen.append)
-    assert seen == [1.0]
+    assert seen[0] == pytest.approx(0.1)
+    assert seen[-1] == 1.0
+    logged = [r.getMessage() for r in caplog.records if r.getMessage().startswith("ingest: audio ")]
+    assert logged == [f"ingest: audio {k}%" for k in range(10, 101, 10)]
+    assert _wav_seconds(job_dir / "audio.wav") == pytest.approx(2.0, abs=0.15)  # ffmpeg-ul real a mers
 
 
 @needs_x264
 @needs_vp9
-def test_failing_progress_callback_does_not_break_ingest(
+def test_audio_extraction_failure_is_clear(
     job_dir: Path, settings: Settings, fake_ffmpeg: Path, monkeypatch
 ) -> None:
     _make_video(job_dir / "input.mp4", codec="libvpx-vp9", duration=1)
-    monkeypatch.setenv("FAKE_FFMPEG_DURATION", "1")
-    monkeypatch.setattr(ingest, "ENCODERS", [("libx264", ingest._X264_ARGS)])
+    monkeypatch.setenv("FAKE_FFMPEG_MODE", "fail")
+
+    with pytest.raises(ingest.IngestError, match="FAKE_FATAL"):
+        ingest.run(job_dir, settings)
+
+    assert not (job_dir / "audio.wav").exists()
+    assert list(job_dir.glob("*.tmp.*")) == []
+
+
+@needs_x264
+def test_failing_progress_callback_does_not_break_ingest(
+    job_dir: Path, settings: Settings
+) -> None:
+    _make_video(job_dir / "input.mp4", duration=1)
 
     def boom(fraction: float) -> None:
         raise RuntimeError("DB indisponibil")

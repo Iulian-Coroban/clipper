@@ -3,14 +3,14 @@ Pasul 8: render.
 
 Responsabil: Persoana 1 (video).
 
-Citește: data/jobs/{job_id}/input.mp4
+Citește: sursa jobului (meta.json → source_path: original.* sau input.mp4)
          data/jobs/{job_id}/clips.json (app.schemas.Clips)
          data/jobs/{job_id}/reframe/{clip_id}.json (app.schemas.Reframe), opțional
          data/jobs/{job_id}/subs/{clip_id}.ass, opțional
 Scrie: data/jobs/{job_id}/out/{clip_id}.mp4 + out/{clip_id}.jpg, câte unul per clip
 
 Pentru fiecare clip:
-  1. taie [start, end] din input.mp4 (`-ss` înainte de `-i`: căutare rapidă,
+  1. taie [start, end] direct din sursă, fie ea și 4K AV1 (`-ss` înainte de `-i`: căutare rapidă,
      iar re-encodarea face tăietura precisă; timpii clipului încep de la 0,
      la fel ca timpii din .ass și din keyframe-urile Reframe);
   2. crop 9:16 — după reframe/{clip_id}.json dacă există (x liniar pe bucăți
@@ -32,13 +32,11 @@ from itertools import pairwise
 from pathlib import Path
 
 from app.config import Settings
-from app.pipeline.ingest import probe
-from app.schemas import Clip, Clips, Meta, Reframe, read_json
+from app.pipeline.ingest import IngestError, source_video
+from app.schemas import Clip, Clips, Reframe, read_json
 
 log = logging.getLogger(__name__)
 
-INPUT_NAME = "input.mp4"
-META_NAME = "meta.json"
 CLIPS_NAME = "clips.json"
 
 OUT_W = 1080
@@ -159,6 +157,7 @@ def build_filter(
 def render_cmd(src: Path, dst: Path, clip: Clip, vfilter: str, video_args: list[str]) -> list[str]:
     return [
         "ffmpeg",
+        "-nostdin",
         "-y",
         "-v", "error",
         "-ss", _fmt(clip.start),
@@ -178,6 +177,7 @@ def render_cmd(src: Path, dst: Path, clip: Clip, vfilter: str, video_args: list[
 def thumbnail_cmd(video: Path, dst: Path, at: float) -> list[str]:
     return [
         "ffmpeg",
+        "-nostdin",
         "-y",
         "-v", "error",
         "-ss", _fmt(at),
@@ -190,17 +190,6 @@ def thumbnail_cmd(video: Path, dst: Path, at: float) -> list[str]:
 
 def _tmp(path: Path) -> Path:
     return path.with_name(path.stem + ".tmp" + path.suffix)
-
-
-def _source_size(job_dir: Path, src: Path) -> tuple[int, int]:
-    meta_path = job_dir / META_NAME
-    if meta_path.exists():
-        meta = read_json(meta_path, Meta)
-        return meta.width, meta.height
-    stream = next((s for s in probe(src).get("streams", []) if s.get("codec_type") == "video"), None)
-    if stream is None:
-        raise RenderError(f"{src} nu are stream video.")
-    return int(stream["width"]), int(stream["height"])
 
 
 class _Encoder:
@@ -221,6 +210,7 @@ class _Encoder:
                     check=True,
                     capture_output=True,
                     text=True,
+                    stdin=subprocess.DEVNULL,  # altfel ffmpeg e oprit cu SIGTTIN în worker
                 )
             except subprocess.CalledProcessError as e:
                 tmp.unlink(missing_ok=True)
@@ -240,7 +230,13 @@ def make_thumbnail(video: Path, dst: Path, duration: float) -> None:
     at = min(THUMB_AT_S, max(duration / 2, 0.0))
     tmp = _tmp(dst)
     try:
-        subprocess.run(thumbnail_cmd(video, tmp, at), check=True, capture_output=True, text=True)
+        subprocess.run(
+            thumbnail_cmd(video, tmp, at),
+            check=True,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+        )
     except subprocess.CalledProcessError as e:
         tmp.unlink(missing_ok=True)
         raise RenderError(f"Thumbnail-ul pentru {video.name} a eșuat: {e.stderr.strip()}") from e
@@ -262,10 +258,10 @@ def run(job_dir: Path, settings: Settings, force: bool = False) -> None:
         log.info("render: toate cele %d clipuri există, sar pasul", len(clips.clips))
         return
 
-    src = job_dir / INPUT_NAME
-    if not src.exists():
-        raise RenderError(f"Lipsește {src} — rulează întâi pasul ingest.")
-    src_w, src_h = _source_size(job_dir, src)
+    try:
+        src, src_w, src_h = source_video(job_dir)
+    except IngestError as e:
+        raise RenderError(str(e)) from e
 
     fonts_dir = FONTS_DIR if FONTS_DIR.is_dir() else None
     if fonts_dir is None:

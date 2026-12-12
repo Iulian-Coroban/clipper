@@ -223,3 +223,57 @@ def test_render_fake_job_with_synthetic_video(tmp_path: Path, monkeypatch) -> No
         assert float(info["format"]["duration"]) == pytest.approx(dur, abs=0.15)
         jpg = _probe(job / "out" / f"{cid}.jpg")["streams"][0]
         assert (jpg["width"], jpg["height"]) == (1080, 1920)
+
+
+def test_crop_computed_on_4k_source() -> None:
+    f = render.build_filter(3840, 2160, None)
+    assert "crop=w=1214:h=2160:x='1313':y=0" in f
+    assert "scale=1080:1920" in f
+
+
+@needs_ffmpeg
+def test_render_reads_source_from_meta(tmp_path: Path, monkeypatch) -> None:
+    """ingest lasă sursa ca original.mp4 (VP9 aici); render taie direct din ea."""
+    from app.schemas import Meta
+
+    monkeypatch.setattr(render, "ENCODERS", [("libx264", render.X264_ARGS)])
+    job = tmp_path / "job"
+    shutil.copytree(FIXTURE, job)
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25:duration=24",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=24",
+            "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "300k",
+            "-c:a", "libopus", "-shortest",
+            str(job / "original.webm"),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    write_json(
+        job / "meta.json",
+        Meta(
+            duration=24.0, width=1280, height=720, fps=25.0, has_audio=True,
+            codec="vp9", source_path="original.webm",
+        ),
+    )
+    render.run(job, Settings())
+
+    info = _probe(job / "out" / "c2.mp4")
+    v = next(s for s in info["streams"] if s["codec_type"] == "video")
+    assert (v["width"], v["height"], v["codec_name"]) == (1080, 1920, "h264")
+    assert float(info["format"]["duration"]) == pytest.approx(8.0, abs=0.15)
+
+
+def test_render_missing_source_is_clear(tmp_path: Path) -> None:
+    from app.schemas import Meta
+
+    job = tmp_path / "job"
+    shutil.copytree(FIXTURE, job)
+    write_json(
+        job / "meta.json",
+        Meta(duration=24, width=1920, height=1080, fps=25, has_audio=True, source_path="original.mp4"),
+    )
+    with pytest.raises(render.RenderError, match="Lipsește sursa"):
+        render.run(job, Settings())

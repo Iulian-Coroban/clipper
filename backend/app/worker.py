@@ -4,10 +4,10 @@ Worker RQ care consumă joburi din Redis și rulează pipeline-ul
 
 Responsabil: Persoana 3 (produs).
 
-Progres: pondere pe pași, nu procent egal. Primele 5% = jobul a fost preluat;
-apoi ingest 5–15% (re-encodarea unui episod 4K durează minute), transcribe 40%,
-render 20%, restul celor 5 pași câte 5%. Ponderile vin din timpii măsurați pe
-ep1 (20 min, 4K AV1): ingest ~5 min, transcribe ~8 min, render ~4 s/clip.
+Progres: pondere pe pași, nu procent egal. Primele 5% = jobul a fost preluat.
+Ponderile vin din timpii măsurați pe ep2 (20 min, 4K AV1, fără re-encodare la
+ingest): ingest 3 s, transcribe 494 s, reframe ~7 s/clip, render ~8 s/clip;
+pentru 8 clipuri + select (Claude, ~30–60 s), transcribe e ~75% din timp.
 `on_step` e apelat ÎNAINTE de fiecare pas, deci progresul reflectă câtă
 muncă s-a terminat deja; în interiorul pașilor care raportează progres
 (azi: ingest), `on_progress` mută bara în intervalul pasului, cu cel mult o
@@ -29,6 +29,7 @@ from rq import Worker
 from app.config import get_settings
 from app.db import get_session
 from app.models import Clip, Job
+from app.pipeline import proxy
 from app.pipeline.run import STEPS, run_pipeline
 from app.queue import get_queue
 from app.schemas import Clips, read_json
@@ -38,14 +39,14 @@ logger = logging.getLogger(__name__)
 PROGRESS_START = 5.0  # jobul a fost preluat de worker
 
 STEP_WEIGHTS: dict[str, float] = {
-    "ingest": 10,
-    "transcribe": 40,
-    "segment": 5,
-    "select": 5,
-    "refine": 5,
-    "reframe": 5,
-    "subtitles": 5,
-    "render": 20,
+    "ingest": 2,
+    "transcribe": 63,
+    "segment": 2,
+    "select": 8,
+    "refine": 2,
+    "reframe": 8,
+    "subtitles": 2,
+    "render": 8,
 }
 
 PROGRESS_MIN_INTERVAL_S = 1.0  # cel mult o scriere de progres în DB pe secundă
@@ -69,11 +70,45 @@ def _update_job(job_id: str, **fields: object) -> None:
         session.commit()
 
 
-def _on_step(job_id: str):
+PROXY_AFTER_STEP = "transcribe"  # proxy-ul pornește când s-a terminat pasul ăsta
+
+
+def _enqueue_proxy(job_id: str) -> None:
+    """Pune în coadă proxy.mp4 (480p) pentru editor. Nu trebuie să oprească pipeline-ul."""
+    try:
+        get_queue().enqueue("app.worker.generate_proxy", job_id, job_timeout=3600)
+    except Exception:
+        logger.warning("nu am putut pune în coadă proxy-ul pentru %s", job_id, exc_info=True)
+
+
+def _on_step(job_id: str, with_proxy: bool = False, enqueue_proxy=_enqueue_proxy):
+    proxy_queued = not with_proxy
+    after = STEPS.index(PROXY_AFTER_STEP)
+
     def _callback(step: str, index: int, total: int) -> None:
+        nonlocal proxy_queued
+        # on_step vine ÎNAINTE de fiecare pas: primul pas de după transcribe = transcribe gata.
+        if not proxy_queued and STEPS.index(step) > after:
+            proxy_queued = True
+            enqueue_proxy(job_id)
         _update_job(job_id, step=step, progress=_PROGRESS_BEFORE.get(step, 0.0))
 
     return _callback
+
+
+def generate_proxy(job_id: str) -> None:
+    """Job RQ: proxy.mp4 pentru ClipEditor (vezi app/pipeline/proxy.py).
+
+    Cu un singur worker, rulează după ce process_job s-a terminat (RQ ia joburile
+    pe rând); cu doi worker-i, în paralel cu restul pipeline-ului.
+    """
+    settings = get_settings()
+    job_dir = Path(settings.data_dir) / "jobs" / job_id
+    try:
+        proxy.run(job_dir, settings)
+    except Exception:
+        # Proxy-ul e un confort pentru editor: dacă pică, clipurile rămân valide.
+        logger.exception("generate_proxy(%s) a eșuat", job_id)
 
 
 def step_progress(step: str, fraction: float) -> float:
@@ -123,7 +158,7 @@ def process_job(job_id: str) -> None:
             job_dir,
             settings,
             from_step=from_step,
-            on_step=_on_step(job_id),
+            on_step=_on_step(job_id, with_proxy=mode != "transcript"),
             on_progress=_on_progress(job_id),
         )
     except Exception as exc:

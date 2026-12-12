@@ -24,9 +24,14 @@ def clip_to_dict(row: ClipModel, job_dir: Path) -> dict:
     if out_thumb.exists():
         thumb_url = f"/media/jobs/{row.job_id}/out/{clip_short_id}.jpg?v={row.version}"
 
+    # Episodul întreg pentru ClipEditor. proxy.mp4 (480p, generat în fundal după
+    # transcribe) are prioritate; input.mp4 există doar dacă sursa e deja H.264
+    # ≤1080p (ingest nu mai re-encodează: o sursă 4K/AV1 rămâne original.*).
     source_url = None
-    if (job_dir / "input.mp4").exists():
-        source_url = f"/media/jobs/{row.job_id}/input.mp4"
+    for name in ("proxy.mp4", "input.mp4"):
+        if (job_dir / name).exists():
+            source_url = f"/media/jobs/{row.job_id}/{name}"
+            break
 
     return {
         "id": row.id,

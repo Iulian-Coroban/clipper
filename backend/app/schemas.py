@@ -7,7 +7,8 @@ prin modelele de aici. Nu modifici acest fișier fără să anunți echipa —
 toată lumea depinde de aceste contracte.
 
 Fluxul de fișiere:
-    input.mp4 -> meta.json + audio.wav -> transcript.json -> segments.json
+    input.mp4 (sau original.*) -> meta.json + audio.wav [+ proxy.mp4, în fundal]
+    -> transcript.json -> segments.json
     -> selection.json -> clips.json -> reframe/{clip_id}.json
     -> subs/{clip_id}.ass -> out/{clip_id}.mp4 + out/{clip_id}.jpg
 """
@@ -24,11 +25,20 @@ ModelT = TypeVar("ModelT", bound=BaseModel)
 
 
 class Meta(BaseModel):
+    """Descrie video-ul SURSĂ al jobului (nu o copie re-encodată).
+
+    `source_path` e relativ la folderul jobului (ex. "original.mp4" sau "input.mp4");
+    reframe și render citesc cadrele de acolo. Câmpurile noi sunt opționale ca
+    meta.json-urile vechi (fără ele) să rămână valide.
+    """
+
     duration: float
     width: int
     height: int
     fps: float
     has_audio: bool
+    codec: str | None = None
+    source_path: str | None = None
 
 
 class Word(BaseModel):
