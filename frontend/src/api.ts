@@ -1,20 +1,120 @@
-// Client API pentru backend-ul Clipper (vezi backend/app/api/jobs.py și clips.py).
-// Responsabil: Persoana 3 (produs).
-
 const BASE_URL = "/api";
+const MEDIA_BASE_URL = "http://localhost:8000";
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE_URL}${path}`, init);
-  if (!res.ok) {
-    throw new Error(`Eroare API ${res.status} pe ${path}`);
+export type JobStatus = "queued" | "running" | "done" | "failed";
+
+export type Job = {
+  id: string;
+  status: JobStatus;
+  step?: string | null;
+  progress?: number;
+  error?: string | null;
+};
+
+export type ApiClip = {
+  id: string;
+  clip_id: string;
+  job_id: string;
+  start: number;
+  end: number;
+  segments?: unknown[];
+  hook: string;
+  caption: string;
+  hashtags: string[];
+  reason: string;
+  score: number;
+  version?: number;
+  video_url?: string | null;
+  thumb_url?: string | null;
+  source_url?: string | null;
+};
+
+export type Transcript = {
+  language?: string;
+  duration?: number;
+  words?: unknown[];
+};
+
+export type ClipPatch = {
+  start?: number;
+  end?: number;
+  hook?: string;
+  caption?: string;
+};
+
+async function request<T>(
+  path: string,
+  init?: RequestInit
+): Promise<T> {
+  const response = await fetch(`${BASE_URL}${path}`, init);
+
+  if (!response.ok) {
+    let message = `Eroare API ${response.status}`;
+
+    try {
+      const body = await response.json();
+      message = body.detail || body.error || message;
+    } catch {
+      // Răspunsul nu conține JSON.
+    }
+
+    throw new Error(message);
   }
-  return res.json() as Promise<T>;
+
+  return response.json() as Promise<T>;
 }
 
-// TODO: createJob(file: File) -> trimite un FormData către POST /api/jobs
-// TODO: getJob(jobId: string) -> GET /api/jobs/{jobId}
-// TODO: getJobClips(jobId: string) -> GET /api/jobs/{jobId}/clips
-// TODO: getJobTranscript(jobId: string) -> GET /api/jobs/{jobId}/transcript
-// TODO: updateClip(clipId: string, patch: Partial<{hook: string; caption: string; hashtags: string[]}>) -> PATCH /api/clips/{clipId}
+export function createJob(file: File): Promise<{ id: string }> {
+  const formData = new FormData();
+  formData.append("file", file);
 
-export { request };
+  return request<{ id: string }>("/jobs", {
+    method: "POST",
+    body: formData,
+  });
+}
+
+export function getJob(jobId: string): Promise<Job> {
+  return request<Job>(`/jobs/${encodeURIComponent(jobId)}`);
+}
+
+export function getJobClips(
+  jobId: string
+): Promise<{ clips: ApiClip[] }> {
+  return request<{ clips: ApiClip[] }>(
+    `/jobs/${encodeURIComponent(jobId)}/clips`
+  );
+}
+
+export function getJobTranscript(
+  jobId: string
+): Promise<Transcript> {
+  return request<Transcript>(
+    `/jobs/${encodeURIComponent(jobId)}/transcript`
+  );
+}
+
+export function updateClip(
+  clipId: string,
+  patch: ClipPatch
+): Promise<unknown> {
+  return request(`/clips/${encodeURIComponent(clipId)}`, {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(patch),
+  });
+}
+
+export function resolveMediaUrl(
+  path?: string | null
+): string | undefined {
+  if (!path) return undefined;
+
+  if (/^https?:\/\//i.test(path)) {
+    return path;
+  }
+
+  return `${MEDIA_BASE_URL}${path.startsWith("/") ? "" : "/"}${path}`;
+}
