@@ -1,147 +1,208 @@
-
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { getJob, type Job } from "../api";
+
+const steps = [
+  { label: "Se încarcă videoclipul", threshold: 15 },
+  { label: "Se transcrie sunetul", threshold: 40 },
+  { label: "Se identifică cele mai bune momente", threshold: 65 },
+  { label: "Se creează clipurile", threshold: 90 },
+  { label: "Se finalizează procesarea", threshold: 100 },
+];
+
+function getStepIndex(step?: string | null, progress = 0) {
+  if (progress >= 100) return 4;
+
+  if (!step) {
+    return steps.findIndex((item) => progress < item.threshold);
+  }
+
+  const normalized = step.toLowerCase();
+
+  if (normalized.includes("ingest")) return 0;
+  if (normalized.includes("transcrib")) return 1;
+  if (normalized.includes("segment")) return 2;
+  if (normalized.includes("select")) return 2;
+  if (normalized.includes("refine")) return 2;
+  if (normalized.includes("render")) return 3;
+  if (normalized.includes("reframe")) return 3;
+
+  const index = steps.findIndex((item) => progress < item.threshold);
+  return index === -1 ? 4 : index;
+}
 
 export default function Processing() {
   const location = useLocation();
   const navigate = useNavigate();
 
+  const jobId = location.state?.jobId as string | undefined;
   const fileName = location.state?.fileName as string | undefined;
-  const [progress, setProgress] = useState(0);
 
-  const steps = [
-    { label: "Se încarcă videoclipul", threshold: 15 },
-    { label: "Se transcrie sunetul", threshold: 40 },
-    { label: "Se identifică cele mai bune momente", threshold: 65 },
-    { label: "Se creează clipurile", threshold: 90 },
-    { label: "Se finalizează procesarea", threshold: 100 },
-  ];
+  const [job, setJob] = useState<Job | null>(null);
+  const [error, setError] = useState("");
 
   useEffect(() => {
-    if (!fileName) {
+    if (!jobId) {
       navigate("/", { replace: true });
       return;
     }
 
-    const interval = window.setInterval(() => {
-      setProgress((current) => {
-        const next = Math.min(current + 2, 100);
+    let active = true;
+    let inFlight = false;
 
-        if (next === 100) {
-          window.clearInterval(interval);
+    async function pollJob() {
+      if (inFlight || !active) return;
 
-          window.setTimeout(() => {
-            navigate("/results", {
-              state: { fileName },
-            });
-          }, 700);
+      inFlight = true;
+
+      try {
+        const latestJob = await getJob(jobId!);
+
+        if (!active) return;
+
+        setJob(latestJob);
+
+        if (latestJob.status === "done" || latestJob.status === "failed") {
+          navigate("/results", {
+            replace: true,
+            state: {
+              jobId,
+              fileName,
+              jobError: latestJob.error ?? null,
+              jobStatus: latestJob.status,
+            },
+          });
         }
+      } catch (err) {
+        if (active) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Nu am putut verifica progresul procesării."
+          );
+        }
+      } finally {
+        inFlight = false;
+      }
+    }
 
-        return next;
-      });
-    }, 120);
+    void pollJob();
 
-    return () => window.clearInterval(interval);
-  }, [fileName, navigate]);
+    const interval = window.setInterval(() => {
+      void pollJob();
+    }, 2000);
 
-  const currentStep =
-    steps.find((step) => progress < step.threshold) ??
-    steps[steps.length - 1];
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [jobId, fileName, navigate]);
+
+  const progress = Math.max(
+    0,
+    Math.min(100, job?.progress ?? 0)
+  );
+
+  const activeStep = getStepIndex(job?.step, progress);
 
   return (
-    <div className="min-h-screen bg-[#101114] text-white">
-      <header className="flex h-16 items-center border-b border-white/10 px-8">
-        <span className="text-xl font-bold tracking-[0.2em]">
-          CLIPPER<span className="text-violet-500">.</span>
-        </span>
-      </header>
+    <div className="flex min-h-screen items-center justify-center bg-[#101114] px-6 text-white">
+      <div className="w-full max-w-xl">
+        <div className="mb-10 text-center">
+          <span className="text-xl font-bold tracking-[0.2em]">
+            CLIPPER<span className="text-violet-500">.</span>
+          </span>
 
-      <main className="flex min-h-[calc(100vh-64px)] flex-col items-center justify-center px-6">
-        <div className="w-full max-w-xl text-center">
-          <div className="mx-auto mb-8 flex h-20 w-20 items-center justify-center rounded-3xl bg-violet-500/15">
-            <svg
-              className="h-10 w-10 animate-pulse text-violet-400"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="1.5"
-                d="M15 10l4.5-3v10L15 14M4 6h11v12H4z"
-              />
-            </svg>
-          </div>
-
-          <p className="mb-3 text-sm font-medium uppercase tracking-[0.3em] text-violet-400">
-            Inteligența artificială lucrează
+          <p className="mt-10 text-sm font-medium uppercase tracking-[0.3em] text-violet-400">
+            Procesare AI
           </p>
 
-          <h1 className="text-3xl font-bold sm:text-4xl">
-            Identificăm cele mai bune momente.
+          <h1 className="mt-4 text-3xl font-bold">
+            Analizăm videoclipul tău.
           </h1>
 
-          <p className="mt-4 break-all text-sm text-gray-400">
-            Se procesează: {fileName}
+          <p className="mt-3 break-all text-sm text-gray-400">
+            {fileName || "Videoclipul tău"}
           </p>
+        </div>
 
-          <div className="mt-12">
-            <div className="mb-3 flex justify-between text-sm">
-              <span className="text-gray-400">
-                {currentStep.label}...
-              </span>
+        <div className="rounded-2xl border border-white/10 bg-[#191a20] p-7">
+          <div className="mb-3 flex items-center justify-between">
+            <span className="text-sm text-gray-400">
+              Progresul procesării
+            </span>
 
-              <span className="font-semibold text-violet-400">
-                {progress}%
-              </span>
-            </div>
-
-            <div className="h-2 overflow-hidden rounded-full bg-white/10">
-              <div
-                className="h-full rounded-full bg-violet-500 transition-all duration-200"
-                style={{ width: `${progress}%` }}
-              />
-            </div>
+            <span className="font-mono text-lg font-semibold text-violet-300">
+              {Math.round(progress)}%
+            </span>
           </div>
 
-          <div className="mt-8 space-y-4 text-left">
-            {steps.map((step) => {
-              const completed = progress >= step.threshold;
+          <div className="h-2 overflow-hidden rounded-full bg-white/10">
+            <div
+              className="h-full rounded-full bg-violet-500 transition-all duration-500"
+              style={{ width: `${progress}%` }}
+            />
+          </div>
+
+          <div className="mt-8 space-y-5">
+            {steps.map((step, index) => {
+              const completed = index < activeStep;
+              const active = index === activeStep;
 
               return (
-                <div
-                  key={step.label}
-                  className="flex items-center gap-3 text-sm"
-                >
-                  <span
-                    className={`flex h-6 w-6 items-center justify-center rounded-full ${
+                <div key={step.label} className="flex items-center gap-4">
+                  <div
+                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
                       completed
                         ? "bg-violet-500 text-white"
-                        : "bg-white/10 text-gray-500"
+                        : active
+                          ? "border-2 border-violet-400 text-violet-300"
+                          : "border border-white/15 text-gray-600"
                     }`}
                   >
-                    {completed ? "✓" : "·"}
-                  </span>
+                    {completed ? "✓" : index + 1}
+                  </div>
 
                   <span
-                    className={
-                      completed ? "text-white" : "text-gray-500"
-                    }
+                    className={`text-sm ${
+                      completed || active
+                        ? "text-white"
+                        : "text-gray-600"
+                    }`}
                   >
                     {step.label}
                   </span>
+
+                  {active && (
+                    <span className="ml-auto text-xs text-violet-300">
+                      În curs
+                    </span>
+                  )}
                 </div>
               );
             })}
           </div>
 
-          <p className="mt-10 text-xs text-gray-600">
-            Aceasta este o animație demonstrativă. Procesarea reală va fi
-            conectată ulterior la backend.
-          </p>
+          {job?.step && (
+            <p className="mt-6 text-xs text-gray-500">
+              Etapă backend: {job.step}
+            </p>
+          )}
+
+          {error && (
+            <div className="mt-6 rounded-lg border border-red-500/20 bg-red-500/10 p-3 text-sm text-red-300">
+              {error}
+              <p className="mt-1 text-xs text-red-300/70">
+                Vom continua să verificăm procesarea.
+              </p>
+            </div>
+          )}
         </div>
-      </main>
+
+        <p className="mt-6 text-center text-xs text-gray-600">
+          Procesarea poate dura câteva minute, în funcție de durata videoclipului.
+        </p>
+      </div>
     </div>
   );
 }
