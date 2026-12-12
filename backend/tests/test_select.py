@@ -147,3 +147,24 @@ def test_short_episode_is_a_single_chunk() -> None:
     segments = _segments()
     chunks = select._make_chunks(segments)
     assert chunks == [segments]
+
+
+def test_estimate_cost_matches_dated_snapshot_model_ids() -> None:
+    calls = [
+        select.CallStat(
+            model="claude-haiku-4-5-20251001",
+            input_tokens=1_000_000,
+            output_tokens=1_000_000,
+            duration_s=1.0,
+        )
+    ]
+    assert select._estimate_cost(calls) == 6.0
+
+
+def test_estimate_cost_is_none_for_unknown_model() -> None:
+    calls = [
+        select.CallStat(
+            model="some-unknown-model", input_tokens=100, output_tokens=100, duration_s=1.0
+        )
+    ]
+    assert select._estimate_cost(calls) is None

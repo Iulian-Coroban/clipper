@@ -380,9 +380,18 @@ def _write_stats(job_dir: Path, calls: list[CallStat]) -> None:
 def _estimate_cost(calls: list[CallStat]) -> float | None:
     total = 0.0
     for c in calls:
-        pricing = PRICING_PER_MTOK.get(c.model)
+        pricing = _pricing_for_model(c.model)
         if pricing is None:
             return None
         input_rate, output_rate = pricing
         total += c.input_tokens / 1_000_000 * input_rate + c.output_tokens / 1_000_000 * output_rate
     return round(total, 6)
+
+
+def _pricing_for_model(model: str) -> tuple[float, float] | None:
+    # Claude răspunde cu id-ul datat al snapshot-ului (ex. "claude-haiku-4-5-20251001"),
+    # nu cu alias-ul cerut — potrivim pe prefix, nu exact.
+    for alias, rates in PRICING_PER_MTOK.items():
+        if model == alias or model.startswith(f"{alias}-"):
+            return rates
+    return None
