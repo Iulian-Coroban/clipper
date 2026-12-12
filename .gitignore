@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Node / frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Env
+.env
+.env.*
+!.env.example
+
+# Date generate de pipeline (păstrăm structura, nu conținutul)
+data/*
+!data/.gitkeep
+!data/jobs
+data/jobs/*
+
+# Media
+*.mp4
+*.mov
+*.mkv
+*.wav
+*.mp3
+*.m4a
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store

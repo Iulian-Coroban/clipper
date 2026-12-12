@@ -1,0 +1,38 @@
+[project]
+name = "clipper-backend"
+version = "0.1.0"
+description = "Backend pentru Clipper: API, worker și pipeline de generare clipuri verticale"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "python-multipart>=0.0.9",
+    "sqlmodel>=0.0.22",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.5",
+    "redis>=5.0",
+    "rq>=1.16",
+    "anthropic>=0.40",
+    "rapidfuzz>=3.9",
+]
+
+# Dependențe grele (modele ML), separate ca un coleg care lucrează doar pe
+# api/selecție/db să nu fie nevoit să le instaleze pe toate.
+[project.optional-dependencies]
+ml = [
+    "whisperx",
+    "mediapipe>=0.10",
+    "ffmpeg-python>=0.2",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "httpx>=0.27",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.ruff]
+line-length = 100
