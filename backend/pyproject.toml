@@ -34,5 +34,16 @@ dev = [
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
+# Discovery explicit: altfel, orice folder stray la nivelul lui app/ (ex. un
+# "data/" creat local de teste/rulare) face setuptools să refuze
+# `pip install -e .` ("Multiple top-level packages discovered").
+[tool.setuptools.packages.find]
+include = ["app*"]
+
 [tool.ruff]
 line-length = 100
+
+[tool.ruff.lint.per-file-ignores]
+# FastAPI cere File(...)/Depends(...) ca default de parametru -- e pattern-ul
+# cadrului, nu un bug (B008 e gândit pentru funcții obișnuite).
+"app/api/*.py" = ["B008"]
