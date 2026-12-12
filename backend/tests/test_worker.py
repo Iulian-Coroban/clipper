@@ -110,6 +110,55 @@ def test_process_job_failure_marks_failed_with_error(tmp_path, monkeypatch) -> N
         assert "nu e implementat" in job.error
 
 
+def test_process_job_failure_still_loads_partial_clips(tmp_path, monkeypatch) -> None:
+    _use_tmp_db(tmp_path, monkeypatch)
+    settings = worker_module.get_settings()
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(worker_module, "get_settings", lambda: settings)
+
+    job_dir = tmp_path / "jobs" / "job2b"
+    job_dir.mkdir(parents=True)
+    write_json(
+        job_dir / "clips.json",
+        Clips(
+            clips=[
+                ClipSchema(
+                    id="c1",
+                    start=0.0,
+                    end=10.0,
+                    segments=["S1"],
+                    hook="h",
+                    caption="c",
+                    hashtags=[],
+                    reason="r",
+                    score=0.5,
+                )
+            ]
+        ),
+    )
+
+    with db_module.get_session() as session:
+        session.add(Job(id="job2b", filename=None, mode="full"))
+        session.commit()
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("pasul 'reframe' nu e implementat încă")
+
+    monkeypatch.setattr(worker_module, "run_pipeline", _boom)
+
+    worker_module.process_job("job2b")
+
+    with db_module.get_session() as session:
+        job = session.get(Job, "job2b")
+        assert job.status == "failed"
+
+        from app.models import Clip
+
+        clip = session.get(Clip, "job2b_c1")
+        assert clip is not None
+        assert clip.hook == "h"
+
+
 def test_process_job_transcript_mode_starts_from_segment(tmp_path, monkeypatch) -> None:
     _use_tmp_db(tmp_path, monkeypatch)
     settings = worker_module.get_settings()

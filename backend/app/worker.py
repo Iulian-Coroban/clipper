@@ -88,6 +88,10 @@ def process_job(job_id: str) -> None:
         run_pipeline(job_dir, settings, from_step=from_step, on_step=_on_step(job_id))
     except Exception as exc:
         logger.exception("job %s a eșuat", job_id)
+        # clips.json poate exista deja (refine a mers) chiar dacă un pas de
+        # mai departe (reframe/subtitles/render) nu e implementat încă --
+        # vrem ca GET /clips să arate ce avem, nu să fie gol.
+        _load_clips_into_db(job_dir, job_id)
         _update_job(job_id, status="failed", error=str(exc))
         return
 
