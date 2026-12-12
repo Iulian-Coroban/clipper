@@ -57,7 +57,7 @@ def test_align_accepts_exact_and_near_matches_rejects_unrelated(tmp_path: Path) 
         _make_transcript(["xylofon", "zebra", "quasar", "vortex"]),
     )
 
-    results = {r.short: r for r in align(source_path, shorts_dir, threshold=70.0)}
+    results = {r.short: r for r in align(source_path, shorts_dir, threshold=70.0, min_words=0)}
 
     assert results["short_exact"].accepted is True
     assert results["short_exact"].score == 100.0
@@ -70,6 +70,39 @@ def test_align_accepts_exact_and_near_matches_rejects_unrelated(tmp_path: Path) 
 
     assert results["short_unrelated"].accepted is False
     assert results["short_unrelated"].score < 70.0
+
+
+def test_align_rejects_short_subtitles_without_searching(tmp_path: Path) -> None:
+    source_path = tmp_path / "transcript.json"
+    write_json(source_path, _make_transcript(SOURCE_WORDS))
+
+    shorts_dir = tmp_path / "shorts"
+    shorts_dir.mkdir()
+    # exact match perfect, dar cu doar 4 cuvinte -- sub min_words implicit (15)
+    write_json(shorts_dir / "short_too_short.json", _make_transcript(["zici", "ca", "nu", "ai"]))
+
+    results = align(source_path, shorts_dir, threshold=70.0)
+
+    assert len(results) == 1
+    result = results[0]
+    assert result.accepted is False
+    assert result.reason == "prea scurt"
+    assert result.score == 0.0
+    assert result.start is None
+
+
+def test_align_min_words_is_configurable(tmp_path: Path) -> None:
+    source_path = tmp_path / "transcript.json"
+    write_json(source_path, _make_transcript(SOURCE_WORDS))
+
+    shorts_dir = tmp_path / "shorts"
+    shorts_dir.mkdir()
+    write_json(shorts_dir / "short_exact.json", _make_transcript(["zici", "ca", "nu", "ai"]))
+
+    results = align(source_path, shorts_dir, threshold=70.0, min_words=4)
+
+    assert results[0].reason != "prea scurt"
+    assert results[0].accepted is True
 
 
 def test_to_ground_truth_excludes_rejected_results() -> None:

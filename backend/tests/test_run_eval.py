@@ -5,7 +5,30 @@ from run_eval import run_eval
 
 from app.schemas import Clip, Clips, Transcript, Word, write_json
 
-SOURCE_WORDS = ["Deci", "tu", "zici", "ca", "nu", "ai", "mintit", "niciodata"]
+SOURCE_WORDS = [
+    "Deci",
+    "tu",
+    "zici",
+    "ca",
+    "nu",
+    "ai",
+    "mintit",
+    "niciodata",
+    "in",
+    "viata",
+    "ta",
+    "si",
+    "poligraful",
+    "a",
+    "confirmat",
+    "exact",
+    "asta",
+    "acum",
+    "la",
+    "final",
+]
+# 15 cuvinte consecutive din SOURCE_WORDS (indicii 2-16) -- peste min_words implicit (15)
+ACCEPTED_SHORT_WORDS = SOURCE_WORDS[2:17]
 
 
 def _make_transcript(words: list[str], step: float = 1.0, dur: float = 0.8) -> Transcript:
@@ -42,7 +65,7 @@ def _make_episode(
     shorts_dir = episode_dir / "shorts"
     shorts_dir.mkdir()
     if with_accepted_short:
-        write_json(shorts_dir / "short1.json", _make_transcript(["zici", "ca", "nu", "ai"]))
+        write_json(shorts_dir / "short1.json", _make_transcript(ACCEPTED_SHORT_WORDS))
     else:
         write_json(
             shorts_dir / "short1.json", _make_transcript(["xylofon", "zebra", "quasar", "vortex"])
@@ -55,8 +78,8 @@ def test_run_eval_averages_across_episodes(tmp_path: Path) -> None:
     episodes_dir = tmp_path / "episodes"
     episodes_dir.mkdir()
 
-    # ep1: short-ul se acceptă (ground truth = [2.0, 5.8]) și clipul prezis se suprapune exact -> hit
-    _make_episode(episodes_dir / "ep1", with_accepted_short=True, clip_start=2.0, clip_end=5.8)
+    # ep1: short-ul se acceptă (ground truth = [2.0, 16.8]) și clipul prezis se suprapune exact -> hit
+    _make_episode(episodes_dir / "ep1", with_accepted_short=True, clip_start=2.0, clip_end=16.8)
     # ep2: short-ul e respins -> ground truth e vid -> recall 0, precision 0 (nimic de nimerit)
     _make_episode(episodes_dir / "ep2", with_accepted_short=False, clip_start=0.0, clip_end=1.0)
 
@@ -78,7 +101,7 @@ def test_run_eval_averages_across_episodes(tmp_path: Path) -> None:
 def test_run_eval_skips_incomplete_episode_folders(tmp_path: Path) -> None:
     episodes_dir = tmp_path / "episodes"
     episodes_dir.mkdir()
-    _make_episode(episodes_dir / "ep1", with_accepted_short=True, clip_start=2.0, clip_end=5.8)
+    _make_episode(episodes_dir / "ep1", with_accepted_short=True, clip_start=2.0, clip_end=16.8)
 
     incomplete = episodes_dir / "ep_incomplet"
     incomplete.mkdir()
