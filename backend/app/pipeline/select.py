@@ -5,30 +5,384 @@ Responsabil: Persoana 2 (selecție).
 
 Citește: data/jobs/{job_id}/segments.json (app.schemas.Segments)
 Scrie: data/jobs/{job_id}/selection.json (app.schemas.Selection)
+       data/jobs/{job_id}/selection_stats.json (tokeni/cost/durată, per apel + total)
 
-Trimite transcriptul segmentat la Claude (SDK `anthropic`, settings.claude_model)
-folosind promptul din app/pipeline/prompts/select.md, cu few-shot examples din
+Trimite segmentele la Claude (SDK `anthropic`, settings.claude_model) folosind
+promptul din app/pipeline/prompts/select.md, cu few-shot examples din
 app/pipeline/prompts/examples.json, pentru a alege cele mai bune momente de
 transformat în clipuri verticale.
+
+Episoade sub 25 de minute: un singur apel. Episoade mai lungi: bucăți de
+~20 min cu 1 min suprapunere, fiecare propune 4-6 candidați, urmate de un
+apel final de ranking care păstrează top settings.max_clips fără suprapuneri.
+
+Validare: toate ID-urile de segmente dintr-un clip trebuie să existe și să
+fie consecutive. Dacă nu, se încearcă o singură reîncercare (cu eroarea
+trimisă înapoi lui Claude ca tool_result de eroare); clipurile încă
+invalide după reîncercare sunt aruncate, nu tot jobul.
 
 Dacă selection.json există deja și force=False, pasul este sărit.
 """
 
 from __future__ import annotations
 
+import itertools
+import json
+import logging
+import re
+import time
 from pathlib import Path
 
+import anthropic
+from pydantic import BaseModel
+
 from app.config import Settings
-from app.schemas import Selection
+from app.schemas import Segment, Segments, SelectedClip, Selection, read_json, write_json
+
+logger = logging.getLogger(__name__)
 
 PROMPT_PATH = Path(__file__).parent / "prompts" / "select.md"
 EXAMPLES_PATH = Path(__file__).parent / "prompts" / "examples.json"
 
+CHUNK_THRESHOLD_S = 25 * 60
+CHUNK_LEN_S = 20 * 60
+CHUNK_OVERLAP_S = 60
+CANDIDATES_PER_CHUNK_HINT = "Propune 4-6 candidați din acest fragment."
+
+SEGMENT_ID_RE = re.compile(r"^S(\d+)$")
+
+# USD per 1M tokeni (input, output) — pentru raportul de cost din selection_stats.json.
+PRICING_PER_MTOK: dict[str, tuple[float, float]] = {
+    "claude-opus-5": (5.0, 25.0),
+    "claude-sonnet-5": (2.0, 10.0),
+    "claude-haiku-4-5": (1.0, 5.0),
+}
+
+SUBMIT_CLIPS_TOOL = {
+    "name": "submit_clips",
+    "description": "Trimite clipurile alese din episod.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "clips": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "segments": {"type": "array", "items": {"type": "string"}},
+                        "hook": {"type": "string"},
+                        "caption": {"type": "string"},
+                        "hashtags": {"type": "array", "items": {"type": "string"}},
+                        "reason": {"type": "string"},
+                        "score": {"type": "number"},
+                    },
+                    "required": ["segments", "hook", "caption", "hashtags", "reason", "score"],
+                },
+            }
+        },
+        "required": ["clips"],
+    },
+}
+
+
+class CallStat(BaseModel):
+    model: str
+    input_tokens: int
+    output_tokens: int
+    duration_s: float
+
+
+class SelectionStats(BaseModel):
+    calls: list[CallStat]
+    total_input_tokens: int
+    total_output_tokens: int
+    total_duration_s: float
+    estimated_cost_usd: float | None = None
+
 
 def run(job_dir: Path, settings: Settings, force: bool = False) -> None:
-    # TODO: verifică cache (selection.json există și force=False -> return)
-    # TODO: citește segments.json (app.schemas.read_json cu Segments)
-    # TODO: încarcă PROMPT_PATH și EXAMPLES_PATH, completează {{SEGMENTS}} și {{FEW_SHOT_EXAMPLES}}
-    # TODO: apelează Claude (settings.anthropic_api_key, settings.claude_model) cu promptul
-    # TODO: parsează răspunsul în Selection (max settings.max_clips clipuri) și scrie-l
-    raise NotImplementedError
+    out_path = job_dir / "selection.json"
+    if out_path.exists() and not force:
+        return
+
+    segments = read_json(job_dir / "segments.json", Segments).segments
+    valid_ids = {s.id for s in segments}
+
+    client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+    calls: list[CallStat] = []
+
+    chunks = _make_chunks(segments)
+    if len(chunks) <= 1:
+        clips = _select_from_chunk(
+            client, settings, segments, valid_ids, calls, candidate_hint=None
+        )
+    else:
+        candidates: list[SelectedClip] = []
+        for chunk in chunks:
+            candidates.extend(
+                _select_from_chunk(
+                    client,
+                    settings,
+                    chunk,
+                    valid_ids,
+                    calls,
+                    candidate_hint=CANDIDATES_PER_CHUNK_HINT,
+                )
+            )
+        clips = _rank_candidates(client, settings, candidates, valid_ids, calls)
+
+    clips = clips[: settings.max_clips]
+    write_json(out_path, Selection(clips=clips))
+    _write_stats(job_dir, calls)
+
+
+def _make_chunks(
+    segments: list[Segment], chunk_s: float = CHUNK_LEN_S, overlap_s: float = CHUNK_OVERLAP_S
+) -> list[list[Segment]]:
+    if not segments:
+        return []
+
+    total_duration = segments[-1].end - segments[0].start
+    if total_duration <= CHUNK_THRESHOLD_S:
+        return [segments]
+
+    step = chunk_s - overlap_s
+    end_of_transcript = segments[-1].end
+    chunks: list[list[Segment]] = []
+    window_start = segments[0].start
+    while window_start < end_of_transcript:
+        window_end = window_start + chunk_s
+        chunk = [s for s in segments if window_start <= s.start < window_end]
+        if chunk:
+            chunks.append(chunk)
+        window_start += step
+    return chunks
+
+
+def _select_from_chunk(
+    client: anthropic.Anthropic,
+    settings: Settings,
+    chunk: list[Segment],
+    valid_ids: set[str],
+    calls: list[CallStat],
+    candidate_hint: str | None,
+) -> list[SelectedClip]:
+    prompt = _build_prompt(chunk)
+    if candidate_hint:
+        prompt = f"{prompt}\n\n{candidate_hint}"
+
+    messages = [{"role": "user", "content": prompt}]
+    response = _call_claude(client, settings.claude_model, messages, calls)
+    tool_block = _find_tool_use(response)
+    raw_clips = tool_block.input.get("clips", [])
+    valid_clips, invalid_clips = _split_valid_invalid(raw_clips, valid_ids)
+
+    if invalid_clips:
+        messages.append({"role": "assistant", "content": response.content})
+        messages.append(
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": tool_block.id,
+                        "content": _format_retry_error(invalid_clips),
+                        "is_error": True,
+                    }
+                ],
+            }
+        )
+        retry_response = _call_claude(client, settings.claude_model, messages, calls)
+        retry_block = _find_tool_use(retry_response)
+        retry_raw_clips = retry_block.input.get("clips", [])
+        retry_valid, _retry_still_invalid = _split_valid_invalid(retry_raw_clips, valid_ids)
+        valid_clips = valid_clips + retry_valid
+
+    return [SelectedClip.model_validate(c) for c in valid_clips]
+
+
+def _rank_candidates(
+    client: anthropic.Anthropic,
+    settings: Settings,
+    candidates: list[SelectedClip],
+    valid_ids: set[str],
+    calls: list[CallStat],
+) -> list[SelectedClip]:
+    if not candidates:
+        return []
+
+    prompt = _build_ranking_prompt(candidates, settings.max_clips)
+    messages = [{"role": "user", "content": prompt}]
+    response = _call_claude(client, settings.claude_model, messages, calls)
+    tool_block = _find_tool_use(response)
+    raw_clips = tool_block.input.get("clips", [])
+    valid_clips, _invalid = _split_valid_invalid(raw_clips, valid_ids)
+    return [SelectedClip.model_validate(c) for c in valid_clips]
+
+
+def _build_prompt(chunk: list[Segment]) -> str:
+    template = PROMPT_PATH.read_text(encoding="utf-8")
+    examples = json.loads(EXAMPLES_PATH.read_text(encoding="utf-8"))
+    segments_text = _format_segments(chunk)
+    examples_text = _format_examples(examples)
+    return template.replace("{{SEGMENTS}}", segments_text).replace(
+        "{{FEW_SHOT_EXAMPLES}}", examples_text
+    )
+
+
+def _build_ranking_prompt(candidates: list[SelectedClip], max_clips: int) -> str:
+    lines = [
+        f"Ai {len(candidates)} clipuri candidate, alese din bucăți diferite ale aceluiași episod.",
+        f"Alege cel mult {max_clips}, fără suprapuneri de segmente, pe cele mai bune dintre ele.",
+        "Răspunde tot prin submit_clips, cu exact aceleași câmpuri pentru clipurile alese.",
+        "",
+    ]
+    for i, c in enumerate(candidates, 1):
+        lines.append(
+            f"{i}. segments={c.segments} hook={c.hook!r} caption={c.caption!r} "
+            f"hashtags={c.hashtags} score={c.score} reason={c.reason!r}"
+        )
+    return "\n".join(lines)
+
+
+def _format_segments(segments: list[Segment]) -> str:
+    lines = [
+        f"[{s.id}] ({_fmt_time(s.start)}–{_fmt_time(s.end)}) {s.speaker or 'SPK_?'}: {s.text}"
+        for s in segments
+    ]
+    return "\n".join(lines)
+
+
+def _fmt_time(seconds: float) -> str:
+    minutes, secs = divmod(int(seconds), 60)
+    return f"{minutes:02d}:{secs:02d}"
+
+
+def _format_examples(examples: list[dict]) -> str:
+    if not examples:
+        return "(niciun exemplu disponibil încă)"
+    return "\n\n".join(json.dumps(ex, ensure_ascii=False, indent=2) for ex in examples)
+
+
+def _call_claude(
+    client: anthropic.Anthropic, model: str, messages: list[dict], calls: list[CallStat]
+):
+    started = time.monotonic()
+    try:
+        response = client.messages.create(
+            model=model,
+            max_tokens=4096,
+            tools=[SUBMIT_CLIPS_TOOL],
+            tool_choice={"type": "tool", "name": "submit_clips"},
+            messages=messages,
+        )
+    except anthropic.APIStatusError:
+        logger.exception("Apel Claude eșuat (model=%s)", model)
+        raise
+    duration_s = round(time.monotonic() - started, 3)
+
+    stat = CallStat(
+        model=response.model,
+        input_tokens=response.usage.input_tokens,
+        output_tokens=response.usage.output_tokens,
+        duration_s=duration_s,
+    )
+    calls.append(stat)
+    logger.info(
+        "Claude call: model=%s input_tokens=%d output_tokens=%d duration_s=%.2f",
+        stat.model,
+        stat.input_tokens,
+        stat.output_tokens,
+        stat.duration_s,
+    )
+    return response
+
+
+def _find_tool_use(response):
+    block = next(
+        (b for b in response.content if b.type == "tool_use" and b.name == "submit_clips"), None
+    )
+    if block is None:
+        raise RuntimeError("Claude nu a apelat tool-ul submit_clips")
+    return block
+
+
+def _split_valid_invalid(
+    raw_clips: list[dict], valid_ids: set[str]
+) -> tuple[list[dict], list[tuple[dict, str]]]:
+    valid: list[dict] = []
+    invalid: list[tuple[dict, str]] = []
+    for clip in raw_clips:
+        error = _validate_clip(clip, valid_ids)
+        if error is None:
+            valid.append(clip)
+        else:
+            invalid.append((clip, error))
+    return valid, invalid
+
+
+def _validate_clip(clip: dict, valid_ids: set[str]) -> str | None:
+    segment_ids = clip.get("segments", [])
+    if not segment_ids:
+        return "clipul nu are segmente"
+
+    unknown = [sid for sid in segment_ids if sid not in valid_ids]
+    if unknown:
+        return f"ID-uri necunoscute: {', '.join(unknown)}"
+
+    if not _is_consecutive(segment_ids):
+        return f"ID-uri neconsecutive: {', '.join(segment_ids)}"
+
+    return None
+
+
+def _is_consecutive(segment_ids: list[str]) -> bool:
+    numbers = []
+    for sid in segment_ids:
+        match = SEGMENT_ID_RE.match(sid)
+        if match is None:
+            return False
+        numbers.append(int(match.group(1)))
+    return all(b - a == 1 for a, b in itertools.pairwise(numbers))
+
+
+def _format_retry_error(invalid_clips: list[tuple[dict, str]]) -> str:
+    lines = ["Următoarele clipuri au erori și trebuie corectate sau eliminate:"]
+    for clip, error in invalid_clips:
+        lines.append(f"- segments={clip.get('segments')}: {error}")
+    return "\n".join(lines)
+
+
+def _write_stats(job_dir: Path, calls: list[CallStat]) -> None:
+    total_input = sum(c.input_tokens for c in calls)
+    total_output = sum(c.output_tokens for c in calls)
+    total_duration = round(sum(c.duration_s for c in calls), 3)
+    stats = SelectionStats(
+        calls=calls,
+        total_input_tokens=total_input,
+        total_output_tokens=total_output,
+        total_duration_s=total_duration,
+        estimated_cost_usd=_estimate_cost(calls),
+    )
+    (job_dir / "selection_stats.json").write_text(
+        json.dumps(stats.model_dump(), ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    logger.info(
+        "Total select.py: %d apeluri, %d tokeni input, %d tokeni output, %.2fs, cost estimat $%s",
+        len(calls),
+        total_input,
+        total_output,
+        total_duration,
+        stats.estimated_cost_usd,
+    )
+
+
+def _estimate_cost(calls: list[CallStat]) -> float | None:
+    total = 0.0
+    for c in calls:
+        pricing = PRICING_PER_MTOK.get(c.model)
+        if pricing is None:
+            return None
+        input_rate, output_rate = pricing
+        total += c.input_tokens / 1_000_000 * input_rate + c.output_tokens / 1_000_000 * output_rate
+    return round(total, 6)
