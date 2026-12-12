@@ -20,6 +20,12 @@ class Settings(BaseSettings):
     whisper_model: str = "large-v3"
     whisper_device: str = "cuda"
     whisper_compute_type: str = "float16"
+    # 0 = implicitul bibliotecii (whisperx.load_model foloseşte 4); are efect doar
+    # pe CPU (vezi transcribe.py) — pe GPU threads-ul CPU nu contează.
+    whisper_threads: int = 0
+    # Implicit 4, ca pe GPU să nu se schimbe nimic față de comportamentul dinainte
+    # de această setare.
+    whisper_batch_size: int = 4
     # Viteza transcrierii pentru ETA, în „× realtime” (2.4 = 24 min audio în 10 min).
     # Gol = ultima viteză măsurată (data/stats.json) sau valoarea implicită pe device.
     transcribe_rtf: float | None = None
