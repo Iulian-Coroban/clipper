@@ -299,5 +299,107 @@ def test_force_does_not_reencode_normalized_input(
 
     ingest.run(job_dir, settings, force=True)
 
-    assert [c[0] for c in calls] == ["ffprobe", "ffmpeg"]  # probe + audio, fără re-encode
+    # probe original + probe input + audio, fără re-encode
+    assert [c[0] for c in calls] == ["ffprobe", "ffprobe", "ffmpeg"]
     assert (job_dir / "original.mp4").read_bytes() == original_before
+
+
+# --- siguranță: rulări paralele, fișiere parțiale, sursa audio ---------------
+
+
+def test_second_ingest_on_same_job_fails_fast(job_dir: Path, settings: Settings) -> None:
+    import fcntl
+
+    _make_video(job_dir / "input.mp4", codec="mpeg4", duration=1)
+    with open(job_dir / ingest.LOCK_NAME, "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)  # simulează un ingest care rulează
+        with pytest.raises(ingest.IngestError, match="rulează deja"):
+            ingest.run(job_dir, settings)
+    assert not (job_dir / "meta.json").exists()
+
+
+def test_tmp_names_are_unique_per_process(tmp_path: Path) -> None:
+    tmp = ingest._tmp_path(tmp_path / "input.mp4")
+    assert tmp.parent == tmp_path
+    assert tmp.name == f"input.{__import__('os').getpid()}.tmp.mp4"
+
+
+def test_normalize_refuses_same_file(tmp_path: Path) -> None:
+    f = tmp_path / "input.mp4"
+    f.write_bytes(b"x")
+    with pytest.raises(ingest.IngestError, match="același fișier"):
+        ingest.normalize(f, tmp_path / "." / "input.mp4", src_info={})
+
+
+@needs_x264
+@needs_vp9
+def test_corrupt_input_is_rebuilt_from_original(job_dir: Path, settings: Settings) -> None:
+    # Ce a rămas pe ep1: original.mp4 bun, input.mp4 cu antet mp4 dar fără stream-uri.
+    _make_video(job_dir / "original.mp4", codec="libvpx-vp9", duration=1)
+    (job_dir / "input.mp4").write_bytes(b"\x00\x00\x00\x20ftypisom" + b"\x00" * 1000)
+    (job_dir / "input.4242.tmp.mp4").write_bytes(b"junk")  # temporar rămas de la alt proces
+
+    ingest.run(job_dir, settings)
+
+    assert _video_stream(job_dir / "input.mp4")["codec_name"] == "h264"
+    assert _audio_stream(job_dir / "input.mp4")["codec_name"] == "aac"
+    assert list(job_dir.glob("*.tmp.*")) == []
+    assert read_json(job_dir / "meta.json", Meta).has_audio is True
+
+
+@needs_x264
+@needs_vp9
+def test_truncated_input_is_rebuilt_from_original(job_dir: Path, settings: Settings) -> None:
+    _make_video(job_dir / "original.mp4", codec="libvpx-vp9", duration=2)
+    _make_video(job_dir / "input.mp4", duration=0.5)  # H.264 valid, dar doar un sfert din durată
+
+    ingest.run(job_dir, settings)
+
+    assert read_json(job_dir / "meta.json", Meta).duration == pytest.approx(2.0, abs=0.15)
+
+
+@needs_x264
+@needs_vp9
+def test_incomplete_nvenc_output_falls_back_to_x264(
+    job_dir: Path, settings: Settings, monkeypatch
+) -> None:
+    _make_video(job_dir / "input.mp4", codec="libvpx-vp9", duration=2)
+    real_run = subprocess.run
+    encoders: list[str] = []
+
+    def fake_run(cmd, *args, **kwargs):
+        if "h264_nvenc" in cmd:
+            # „reușește”, dar scrie doar 0,3 s — ca un fișier stricat de o scriere paralelă
+            encoders.append("h264_nvenc")
+            i = cmd.index("h264_nvenc")
+            cmd = cmd[:i] + ["libx264", "-t", "0.3"] + cmd[i + 1 :]
+        elif "libx264" in cmd:
+            encoders.append("libx264")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(ingest.subprocess, "run", fake_run)
+    ingest.run(job_dir, settings)
+
+    assert encoders == ["h264_nvenc", "libx264"]
+    assert read_json(job_dir / "meta.json", Meta).duration == pytest.approx(2.0, abs=0.15)
+    assert list(job_dir.glob("*.tmp.*")) == []
+
+
+@needs_x264
+@needs_vp9
+def test_audio_is_extracted_from_original(
+    job_dir: Path, settings: Settings, monkeypatch
+) -> None:
+    _make_video(job_dir / "input.mp4", codec="libvpx-vp9", duration=1)
+    real_run = subprocess.run
+    calls: list[list[str]] = []
+
+    def spy(cmd, *args, **kwargs):
+        calls.append(cmd)
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(ingest.subprocess, "run", spy)
+    ingest.run(job_dir, settings)
+
+    audio_cmd = next(c for c in calls if "pcm_s16le" in c)
+    assert audio_cmd[audio_cmd.index("-i") + 1] == str(job_dir / "original.mp4")
