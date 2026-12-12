@@ -11,6 +11,16 @@ import {
 } from "../api";
 
 
+function formatHashtag(tag: string) {
+  return tag.startsWith("#") ? tag : `#${tag}`;
+}
+
+function recommendationLabel(score: number): string | null {
+  if (score >= 0.7) return "Recomandare puternică";
+  if (score >= 0.5) return "Recomandare bună";
+  return null;
+}
+
 function formatDuration(seconds: number) {
   const safeSeconds = Math.max(0, Math.floor(seconds));
   const minutes = Math.floor(safeSeconds / 60);
@@ -196,9 +206,7 @@ export default function Results() {
 
       setEditingClip(null);
 
-      setSaveMessage(
-        "Modificările clipului au fost trimise către backend. Subtitrările și hashtag-urile rămân locale."
-      );
+      setSaveMessage("Modificările clipului au fost trimise către backend.");
     } catch (err) {
       setSaveMessage(
         err instanceof Error
@@ -288,7 +296,7 @@ export default function Results() {
 
         {!loading && clips.length > 0 && (
           <div className="mt-10 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
-            {clips.map((clip) => (
+            {clips.map((clip, index) => (
               <div
                 key={clip.id}
                 className="overflow-hidden rounded-2xl border border-white/10 bg-[#191a20] transition hover:border-violet-500/40"
@@ -299,14 +307,22 @@ export default function Results() {
                 />
 
                 <div className="p-5">
-                  <div className="mb-3 flex items-center justify-between">
+                  <div className="mb-3 flex items-center justify-between gap-2">
                     <span className="text-xs font-medium uppercase tracking-wider text-violet-400">
                       CLIP {clip.clipLabel ?? clip.id}
                     </span>
 
-                    <span className="rounded-full bg-violet-500/15 px-3 py-1 text-xs text-violet-300">
-                      Scor {Math.round(clip.score * 100)}%
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="rounded-full bg-violet-500/15 px-3 py-1 text-xs text-violet-300">
+                        #{index + 1}
+                      </span>
+
+                      {recommendationLabel(clip.score) && (
+                        <span className="rounded-full bg-emerald-500/15 px-3 py-1 text-xs text-emerald-300">
+                          {recommendationLabel(clip.score)}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <div className="mb-2">
@@ -343,7 +359,7 @@ export default function Results() {
                   </div>
 
                   <p className="mt-3 text-xs text-violet-300">
-                    {clip.hashtags.map((tag) => `#${tag}`).join(" ")}
+                    {clip.hashtags.map(formatHashtag).join(" ")}
                   </p>
 
                   {clip.videoUrl && (
@@ -457,9 +473,17 @@ export default function Results() {
                 {selectedClip.duration} · Format 9:16
               </span>
 
-              <span className="text-sm text-violet-300">
-                Scor: {Math.round(selectedClip.score * 100)}%
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-sm text-violet-300">
+                  #{clips.findIndex((c) => c.id === selectedClip.id) + 1}
+                </span>
+
+                {recommendationLabel(selectedClip.score) && (
+                  <span className="text-sm text-emerald-300">
+                    {recommendationLabel(selectedClip.score)}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
         </div>
