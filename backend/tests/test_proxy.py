@@ -21,11 +21,29 @@ def _job(tmp_path: Path, source: str = "original.webm", size: str = "1280x720") 
     job.mkdir()
     subprocess.run(
         [
-            "ffmpeg", "-y", "-v", "error",
-            "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=25:duration=2",
-            "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
-            "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "300k",
-            "-c:a", "libopus", "-shortest",
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc2=size={size}:rate=25:duration=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            "-c:v",
+            "libvpx-vp9",
+            "-deadline",
+            "realtime",
+            "-cpu-used",
+            "8",
+            "-b:v",
+            "300k",
+            "-c:a",
+            "libopus",
+            "-shortest",
             str(job / source),
         ],
         check=True,
@@ -34,15 +52,28 @@ def _job(tmp_path: Path, source: str = "original.webm", size: str = "1280x720") 
     w, h = map(int, size.split("x"))
     write_json(
         job / "meta.json",
-        Meta(duration=2.0, width=w, height=h, fps=25, has_audio=True, codec="vp9", source_path=source),
+        Meta(
+            duration=2.0, width=w, height=h, fps=25, has_audio=True, codec="vp9", source_path=source
+        ),
     )
     return job
 
 
 def _probe(path: Path) -> dict:
     out = subprocess.run(
-        ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
-        check=True, capture_output=True, text=True,
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout
     return json.loads(out)
 
@@ -99,9 +130,23 @@ def test_proxy_skips_when_another_process_holds_lock(tmp_path: Path) -> None:
 
 def _keyframe_times(path: Path) -> list[float]:
     out = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey",
-         "-show_entries", "frame=pts_time", "-of", "csv=p=0", str(path)],
-        check=True, capture_output=True, text=True,
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-skip_frame",
+            "nokey",
+            "-show_entries",
+            "frame=pts_time",
+            "-of",
+            "csv=p=0",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout
     return [float(x) for x in out.replace(",", " ").split()]
 

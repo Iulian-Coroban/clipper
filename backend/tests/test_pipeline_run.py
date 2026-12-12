@@ -216,7 +216,9 @@ def test_run_pipeline_forwards_progress_only_to_steps_that_accept_it(monkeypatch
     )
 
     assert seen == [("ingest", 0.5), ("ingest", 1.0)]
-    assert modules["transcribe"].calls == [(tmp_path, False)]  # pașii fără on_progress merg ca înainte
+    assert modules["transcribe"].calls == [
+        (tmp_path, False)
+    ]  # pașii fără on_progress merg ca înainte
 
 
 def test_run_pipeline_without_on_progress_does_not_pass_it(monkeypatch, tmp_path) -> None:

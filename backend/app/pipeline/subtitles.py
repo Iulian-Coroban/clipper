@@ -201,9 +201,7 @@ def line_dialogues(line: list[Word], base_rgb: str) -> list[str]:
     for i, w in enumerate(line):
         start = w.start
         end = line[i + 1].start if i + 1 < len(line) else w.end
-        parts = [
-            f"{{\\c{hl}}}{t}{{\\c{base}}}" if j == i else t for j, t in enumerate(texts)
-        ]
+        parts = [f"{{\\c{hl}}}{t}{{\\c{base}}}" if j == i else t for j, t in enumerate(texts)]
         text = f"{{\\c{base}}}" + " ".join(parts)
         out.append(f"Dialogue: 0,{format_time(start)},{format_time(end)},Default,,0,0,0,,{text}")
     return out

@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     whisper_model: str = "large-v3"
     whisper_device: str = "cuda"
     whisper_compute_type: str = "float16"
+    # Viteza transcrierii pentru ETA, în „× realtime” (2.4 = 24 min audio în 10 min).
+    # Gol = ultima viteză măsurată (data/stats.json) sau valoarea implicită pe device.
+    transcribe_rtf: float | None = None
 
     redis_url: str = "redis://localhost:6379/0"
 

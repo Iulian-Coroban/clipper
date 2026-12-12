@@ -100,7 +100,9 @@ def crop_x_expr(keyframes: list[tuple[float, float]]) -> str:
 
     expr = _fmt(dedup[-1][1])
     for (t0, x0), (t1, x1) in reversed(list(pairwise(dedup))):
-        piece = _fmt(x0) if x0 == x1 else f"{_fmt(x0)}+({_fmt(x1 - x0)})*(t-{_fmt(t0)})/{_fmt(t1 - t0)}"
+        piece = (
+            _fmt(x0) if x0 == x1 else f"{_fmt(x0)}+({_fmt(x1 - x0)})*(t-{_fmt(t0)})/{_fmt(t1 - t0)}"
+        )
         expr = f"if(lt(t,{_fmt(t1)}),{piece},{expr})"
     return f"if(lt(t,{_fmt(dedup[0][0])}),{_fmt(dedup[0][1])},{expr})"
 
@@ -159,17 +161,27 @@ def render_cmd(src: Path, dst: Path, clip: Clip, vfilter: str, video_args: list[
         "ffmpeg",
         "-nostdin",
         "-y",
-        "-v", "error",
-        "-ss", _fmt(clip.start),
-        "-i", str(src),
-        "-t", _fmt(clip.end - clip.start),
-        "-filter_complex", vfilter,
-        "-map", "[v]",
-        "-map", "0:a:0?",
+        "-v",
+        "error",
+        "-ss",
+        _fmt(clip.start),
+        "-i",
+        str(src),
+        "-t",
+        _fmt(clip.end - clip.start),
+        "-filter_complex",
+        vfilter,
+        "-map",
+        "[v]",
+        "-map",
+        "0:a:0?",
         *video_args,
-        "-c:a", "aac",
-        "-b:a", "160k",
-        "-movflags", "+faststart",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "160k",
+        "-movflags",
+        "+faststart",
         str(dst),
     ]
 
@@ -179,11 +191,16 @@ def thumbnail_cmd(video: Path, dst: Path, at: float) -> list[str]:
         "ffmpeg",
         "-nostdin",
         "-y",
-        "-v", "error",
-        "-ss", _fmt(at),
-        "-i", str(video),
-        "-frames:v", "1",
-        "-q:v", "3",
+        "-v",
+        "error",
+        "-ss",
+        _fmt(at),
+        "-i",
+        str(video),
+        "-frames:v",
+        "1",
+        "-q:v",
+        "3",
         str(dst),
     ]
 

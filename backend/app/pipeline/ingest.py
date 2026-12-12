@@ -88,8 +88,10 @@ def probe(video: Path) -> dict:
         result = subprocess.run(
             [
                 "ffprobe",
-                "-v", "error",
-                "-print_format", "json",
+                "-v",
+                "error",
+                "-print_format",
+                "json",
                 "-show_format",
                 "-show_streams",
                 str(video),
@@ -209,7 +211,10 @@ def prepare_source(job_dir: Path) -> tuple[Path, dict]:
     v = _video_stream(info) or {}
     log.info(
         "ingest: %s (%s, %sp) păstrat ca %s, fără re-encodare",
-        INPUT_NAME, v.get("codec_name"), v.get("height"), original.name,
+        INPUT_NAME,
+        v.get("codec_name"),
+        v.get("height"),
+        original.name,
     )
     return original, info
 
@@ -325,13 +330,19 @@ def extract_audio(
     cmd = [
         "ffmpeg",
         "-y",
-        "-v", "error",
-        "-i", str(video),
-        "-map", "0:a:0",
+        "-v",
+        "error",
+        "-i",
+        str(video),
+        "-map",
+        "0:a:0",
         "-vn",
-        "-ac", "1",
-        "-ar", "16000",
-        "-c:a", "pcm_s16le",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-c:a",
+        "pcm_s16le",
         str(tmp),
     ]
     try:
