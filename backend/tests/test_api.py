@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -356,3 +357,173 @@ def test_patch_clip_syncs_clips_json(api) -> None:
 
     updated = json.loads((job_dir / "clips.json").read_text(encoding="utf-8"))
     assert updated["clips"][0]["hook"] == "hook nou"
+
+
+def test_list_jobs_empty(api) -> None:
+    client, _, _ = api
+    resp = client.get("/api/jobs")
+    assert resp.status_code == 200
+    assert resp.json() == {"jobs": []}
+
+
+def test_list_jobs_orders_by_created_at_descending(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "older", created_at=datetime(2026, 1, 1, tzinfo=UTC))
+    _add_job(settings, "newer", created_at=datetime(2026, 6, 1, tzinfo=UTC))
+
+    ids = [j["id"] for j in client.get("/api/jobs").json()["jobs"]]
+    assert ids == ["newer", "older"]
+
+
+def test_list_jobs_respects_limit_query_param(api) -> None:
+    client, settings, _ = api
+    for i in range(5):
+        _add_job(settings, f"job{i}", created_at=datetime(2026, 1, i + 1, tzinfo=UTC))
+
+    resp = client.get("/api/jobs?limit=2")
+    assert len(resp.json()["jobs"]) == 2
+
+
+def test_list_jobs_default_limit_is_ten(api) -> None:
+    client, settings, _ = api
+    for i in range(15):
+        _add_job(settings, f"job{i}", created_at=datetime(2026, 1, i + 1, tzinfo=UTC))
+
+    assert len(client.get("/api/jobs").json()["jobs"]) == 10
+
+
+def test_list_jobs_clamps_limit_to_fifty(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "job1")
+
+    resp = client.get("/api/jobs?limit=1000")
+    assert resp.status_code == 200
+    assert len(resp.json()["jobs"]) == 1  # n-a crăpat, doar a plafonat intern la 50
+
+
+def test_list_jobs_clamps_limit_to_at_least_one(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "job1")
+
+    resp = client.get("/api/jobs?limit=-5")
+    assert resp.status_code == 200
+    assert len(resp.json()["jobs"]) == 1
+
+
+def test_list_jobs_includes_clip_count_and_first_clip_thumb(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "job1", status="done", mode="full")
+    _add_clip("job1", "c1", version=2)
+    _add_clip("job1", "c2")
+
+    job_dir = Path(settings.data_dir) / "jobs" / "job1"
+    (job_dir / "out").mkdir(parents=True)
+    (job_dir / "out" / "c1.jpg").write_bytes(b"x")
+
+    job = client.get("/api/jobs").json()["jobs"][0]
+    assert job["clip_count"] == 2
+    assert job["thumb_url"] == "/media/jobs/job1/out/c1.jpg?v=2"
+
+
+def test_list_jobs_thumb_url_none_without_clips(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "job1", status="running")
+
+    job = client.get("/api/jobs").json()["jobs"][0]
+    assert job["clip_count"] == 0
+    assert job["thumb_url"] is None
+
+
+def test_list_jobs_fields(api) -> None:
+    client, settings, _ = api
+    _add_job(
+        settings, "job1", filename="ep.mp4", status="running", step="transcribe", progress=40.0
+    )
+
+    job = client.get("/api/jobs").json()["jobs"][0]
+    assert job["id"] == "job1"
+    assert job["filename"] == "ep.mp4"
+    assert job["status"] == "running"
+    assert job["step"] == "transcribe"
+    assert job["progress"] == 40.0
+    assert "created_at" in job
+
+
+def test_init_db_migrates_old_database_without_updated_at_column(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """O bază creată înainte de updated_at: migrarea adaugă coloana, backfill din created_at."""
+    from sqlalchemy import inspect, text
+
+    db_path = tmp_path / "old2.db"
+    engine = create_engine(f"sqlite:///{db_path}")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE job (id VARCHAR PRIMARY KEY, filename VARCHAR, status VARCHAR NOT NULL,"
+                " step VARCHAR, progress FLOAT NOT NULL, eta_seconds REAL, error VARCHAR,"
+                " created_at DATETIME NOT NULL, mode VARCHAR NOT NULL)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO job VALUES ('vechi', 'ep.mp4', 'running', NULL, 10.0, NULL, NULL,"
+                " '2026-12-01 10:00:00', 'full')"
+            )
+        )
+    monkeypatch.setattr(db_module, "DB_PATH", db_path)
+    monkeypatch.setattr(db_module, "engine", engine)
+
+    db_module.init_db()
+    db_module.init_db()  # a doua oară nu încearcă să adauge coloana din nou
+
+    assert "updated_at" in {c["name"] for c in inspect(engine).get_columns("job")}
+    with db_module.get_session() as session:
+        job = session.get(Job, "vechi")
+        assert job.updated_at is not None
+        assert (
+            job.updated_at.year == 2026 and job.updated_at.month == 12 and job.updated_at.day == 1
+        )
+
+
+def test_list_jobs_excludes_failed_jobs(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "ok", status="done")
+    _add_job(settings, "bad", status="failed", error="ceva a picat")
+
+    ids = [j["id"] for j in client.get("/api/jobs").json()["jobs"]]
+    assert ids == ["ok"]
+
+
+def test_list_jobs_marks_and_excludes_stale_running_job(api) -> None:
+    client, settings, _ = api
+    stale_time = datetime.now(UTC) - timedelta(hours=2)
+    _add_job(settings, "stuck", status="running", updated_at=stale_time)
+
+    ids = [j["id"] for j in client.get("/api/jobs").json()["jobs"]]
+    assert ids == []  # marcat failed chiar în timpul cererii -> exclus
+
+    with db_module.get_session() as session:
+        job = session.get(Job, "stuck")
+        assert job.status == "failed"
+        from app.worker import STALE_RUNNING_ERROR
+
+        assert job.error == STALE_RUNNING_ERROR
+
+
+def test_list_jobs_keeps_recently_updated_running_job(api) -> None:
+    client, settings, _ = api
+    recent = datetime.now(UTC) - timedelta(minutes=10)
+    _add_job(settings, "active", status="running", updated_at=recent)
+
+    ids = [j["id"] for j in client.get("/api/jobs").json()["jobs"]]
+    assert ids == ["active"]
+
+
+def test_list_jobs_keeps_stale_done_job(api) -> None:
+    client, settings, _ = api
+    old = datetime.now(UTC) - timedelta(hours=10)
+    _add_job(settings, "finished", status="done", updated_at=old)
+
+    ids = [j["id"] for j in client.get("/api/jobs").json()["jobs"]]
+    assert ids == ["finished"]

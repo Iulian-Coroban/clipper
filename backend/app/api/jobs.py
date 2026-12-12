@@ -23,6 +23,7 @@ from app.db import get_session
 from app.models import Clip as ClipModel
 from app.models import Job
 from app.queue import get_queue
+from app.worker import mark_stale_jobs_failed
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
@@ -79,6 +80,50 @@ async def create_job_from_transcript(
     get_queue().enqueue("app.worker.process_job", job_id, job_timeout=3 * 3600)
 
     return {"id": job_id}
+
+
+@router.get("")
+async def list_jobs(limit: int = 10) -> dict:
+    limit = max(1, min(limit, 50))
+    settings = get_settings()
+
+    # Joburile "queued"/"running" fără nicio actualizare de peste o oră (worker
+    # omorât/repornit în timpul lor) devin "failed" -- verificat la fiecare
+    # cerere a listei, nu doar la pornirea worker-ului, ca să se autocorecteze
+    # chiar dacă worker-ul nu repornește curând.
+    mark_stale_jobs_failed()
+
+    with get_session() as session:
+        jobs = session.exec(
+            sql_select(Job)
+            .where(Job.status != "failed")
+            .order_by(Job.created_at.desc())
+            .limit(limit)
+        ).all()
+
+        result = []
+        for job in jobs:
+            clip_rows = session.exec(sql_select(ClipModel).where(ClipModel.job_id == job.id)).all()
+
+            thumb_url = None
+            if clip_rows:
+                job_dir = Path(settings.data_dir) / "jobs" / job.id
+                thumb_url = clip_to_dict(clip_rows[0], job_dir)["thumb_url"]
+
+            result.append(
+                {
+                    "id": job.id,
+                    "filename": job.filename,
+                    "status": job.status,
+                    "step": job.step,
+                    "progress": job.progress,
+                    "created_at": job.created_at.isoformat(),
+                    "clip_count": len(clip_rows),
+                    "thumb_url": thumb_url,
+                }
+            )
+
+    return {"jobs": result}
 
 
 @router.get("/{job_id}")

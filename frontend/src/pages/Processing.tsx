@@ -118,7 +118,7 @@ export default function Processing() {
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#101114] px-6 text-white">
-      <div className="w-full max-w-xl">
+      <div className="w-full max-w-2xl">
         <div className="mb-10 text-center">
           <span className="text-xl font-bold tracking-[0.2em]">
             CLIPPER<span className="text-violet-500">.</span>
@@ -128,40 +128,40 @@ export default function Processing() {
             Procesare AI
           </p>
 
-          <h1 className="mt-4 text-3xl font-bold">
+          <h1 className="mt-4 text-4xl font-bold">
             Analizăm videoclipul tău.
           </h1>
 
-          <p className="mt-3 break-all text-sm text-gray-400">
+          <p className="mt-3 break-all text-base text-gray-400">
             {fileName || "Videoclipul tău"}
           </p>
         </div>
 
-        <div className="rounded-2xl border border-white/10 bg-[#191a20] p-7">
-          <div className="mb-3 flex items-center justify-between">
-            <span className="text-sm text-gray-400">
+        <div className="rounded-2xl border border-white/10 bg-[#191a20] p-10">
+          <div className="mb-4 flex items-center justify-between">
+            <span className="text-base text-gray-400">
               Progresul procesării
             </span>
 
-            <span className="flex items-baseline gap-2">
-              <span className="font-mono text-lg font-semibold text-violet-300">
+            <span className="flex items-baseline gap-3">
+              <span className="font-mono text-3xl font-semibold text-violet-300">
                 {Math.round(progress)}%
               </span>
 
               {eta && (
-                <span className="text-xs text-gray-500">{eta}</span>
+                <span className="text-base text-gray-400">{eta}</span>
               )}
             </span>
           </div>
 
-          <div className="h-2 overflow-hidden rounded-full bg-white/10">
+          <div className="h-4 overflow-hidden rounded-full bg-white/10">
             <div
               className="h-full rounded-full bg-violet-500 transition-all duration-500"
               style={{ width: `${progress}%` }}
             />
           </div>
 
-          <div className="mt-8 space-y-5">
+          <div className="mt-9 space-y-6">
             {steps.map((step, index) => {
               const completed = index < activeStep;
               const active = index === activeStep;
@@ -169,7 +169,7 @@ export default function Processing() {
               return (
                 <div key={step.label} className="flex items-center gap-4">
                   <div
-                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold ${
                       completed
                         ? "bg-violet-500 text-white"
                         : active
@@ -181,7 +181,7 @@ export default function Processing() {
                   </div>
 
                   <span
-                    className={`text-sm ${
+                    className={`text-lg ${
                       completed || active
                         ? "text-white"
                         : "text-gray-600"
@@ -191,7 +191,7 @@ export default function Processing() {
                   </span>
 
                   {active && (
-                    <span className="ml-auto text-xs text-violet-300">
+                    <span className="ml-auto text-sm text-violet-300">
                       În curs
                     </span>
                   )}
@@ -201,7 +201,7 @@ export default function Processing() {
           </div>
 
           {job?.step && (
-            <p className="mt-6 text-xs text-gray-500">
+            <p className="mt-6 text-sm text-gray-500">
               Etapă backend: {job.step}
             </p>
           )}

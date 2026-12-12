@@ -23,6 +23,9 @@ class Job(SQLModel, table=True):
     eta_seconds: float | None = None  # timp rămas estimat (app.pipeline.eta); None = necunoscut
     error: str | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    # Ultima schimbare de stare/progres -- folosit ca să detectăm joburile
+    # "queued"/"running" abandonate (vezi app.api.jobs.mark_stale_jobs_failed).
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     mode: str = "full"  # "full" (video de la zero) | "transcript" (segment -> refine)
 
 

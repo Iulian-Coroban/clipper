@@ -99,6 +99,31 @@ def run_pipeline(
             raise RuntimeError(f"pasul '{step_name}' nu e implementat încă") from exc
 
 
+def _sync_clips_to_db_if_tracked(job_dir: Path, job_id: str) -> None:
+    """Dacă `job_id` există în DB (job creat prin API/worker), reîncarcă
+    clips.json în tabela Clip -- ca să vadă și API-ul/frontendul clipurile
+    produse de o rulare din linia de comandă. Refolosește exact funcția pe
+    care o folosește worker-ul (app.worker._load_clips_into_db), nu o copie.
+    Dacă job_id nu există în DB (rulare locală, fără API), nu face nimic --
+    la fel dacă baza de date nici nu există încă (CLI folosit fără ca API-ul
+    sau worker-ul să fi pornit vreodată pe acest calculator: app.db.engine
+    țintește un fișier/tabel care nu există, și e tratat ca "job netrackuit").
+    """
+    from sqlalchemy.exc import OperationalError
+
+    from app.db import get_session
+    from app.models import Job
+    from app.worker import _load_clips_into_db
+
+    try:
+        with get_session() as session:
+            tracked = session.get(Job, job_id) is not None
+    except OperationalError:
+        return
+    if tracked:
+        _load_clips_into_db(job_dir, job_id)
+
+
 def _new_job_id() -> str:
     return uuid.uuid4().hex[:12]
 
@@ -147,8 +172,12 @@ def main(argv: list[str] | None = None) -> None:
     if from_step is None and args.transcript:
         from_step = "segment"
 
+    job_id = job_dir.name
+
     def _print_progress(step: str, index: int, total: int) -> None:
         print(f"[{index + 1}/{total}] {step}")
+        if step == "reframe":  # on_step vine înainte de pas -- refine tocmai s-a terminat
+            _sync_clips_to_db_if_tracked(job_dir, job_id)
 
     try:
         run_pipeline(
@@ -163,7 +192,8 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Eroare: {exc}", file=sys.stderr)
         sys.exit(1)
 
-    print(f"job_id={job_dir.name}")
+    _sync_clips_to_db_if_tracked(job_dir, job_id)
+    print(f"job_id={job_id}")
 
 
 if __name__ == "__main__":

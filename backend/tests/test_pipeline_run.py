@@ -233,3 +233,118 @@ def test_run_pipeline_without_on_progress_does_not_pass_it(monkeypatch, tmp_path
     monkeypatch.setattr(run_module, "_STEP_MODULES", modules)
     run_module.run_pipeline(tmp_path, Settings(), to_step="ingest")
     assert received == [None]
+
+
+# --- sincronizare clips.json -> DB (pentru joburi urmărite în DB) -----------
+
+
+def test_main_syncs_clips_to_db_when_job_is_tracked(monkeypatch, tmp_path) -> None:
+    from sqlmodel import create_engine
+
+    from app import db as db_module
+    from app.models import Clip, Job
+    from app.schemas import Clip as ClipSchema
+    from app.schemas import Clips, write_json
+
+    db_path = tmp_path / "test.db"
+    engine = create_engine(f"sqlite:///{db_path}")
+    monkeypatch.setattr(db_module, "DB_PATH", db_path)
+    monkeypatch.setattr(db_module, "engine", engine)
+    db_module.init_db()
+
+    settings = Settings(data_dir=str(tmp_path))
+    monkeypatch.setattr(run_module, "get_settings", lambda: settings)
+
+    job_id = "tracked1"
+    with db_module.get_session() as session:
+        session.add(Job(id=job_id, filename="ep.mp4", mode="full"))
+        session.commit()
+
+    job_dir = tmp_path / "jobs" / job_id
+    job_dir.mkdir(parents=True)
+    write_json(
+        job_dir / "clips.json",
+        Clips(
+            clips=[
+                ClipSchema(
+                    id="c1",
+                    start=0.0,
+                    end=5.0,
+                    segments=["S1"],
+                    hook="h",
+                    caption="c",
+                    hashtags=[],
+                    reason="r",
+                    score=0.9,
+                )
+            ]
+        ),
+    )
+
+    def fake_run_pipeline(
+        job_dir, settings, from_step=None, to_step=None, force=False, on_step=None
+    ):
+        if on_step:
+            on_step("reframe", 4, 8)  # refine tocmai s-a terminat
+
+    monkeypatch.setattr(run_module, "run_pipeline", fake_run_pipeline)
+
+    run_module.main(["--job-id", job_id, "--from-step", "select"])
+
+    with db_module.get_session() as session:
+        clip = session.get(Clip, f"{job_id}_c1")
+        assert clip is not None
+        assert clip.hook == "h"
+
+
+def test_main_does_not_create_clip_rows_when_job_not_tracked(monkeypatch, tmp_path) -> None:
+    from sqlmodel import create_engine
+
+    from app import db as db_module
+    from app.models import Clip
+    from app.schemas import Clip as ClipSchema
+    from app.schemas import Clips, write_json
+
+    db_path = tmp_path / "test.db"
+    engine = create_engine(f"sqlite:///{db_path}")
+    monkeypatch.setattr(db_module, "DB_PATH", db_path)
+    monkeypatch.setattr(db_module, "engine", engine)
+    db_module.init_db()  # DB există, dar fără niciun rând Job
+
+    settings = Settings(data_dir=str(tmp_path))
+    monkeypatch.setattr(run_module, "get_settings", lambda: settings)
+
+    job_id = "untracked1"
+    job_dir = tmp_path / "jobs" / job_id
+    job_dir.mkdir(parents=True)
+    write_json(
+        job_dir / "clips.json",
+        Clips(
+            clips=[
+                ClipSchema(
+                    id="c1",
+                    start=0.0,
+                    end=5.0,
+                    segments=["S1"],
+                    hook="h",
+                    caption="c",
+                    hashtags=[],
+                    reason="r",
+                    score=0.9,
+                )
+            ]
+        ),
+    )
+
+    def fake_run_pipeline(
+        job_dir, settings, from_step=None, to_step=None, force=False, on_step=None
+    ):
+        if on_step:
+            on_step("reframe", 4, 8)
+
+    monkeypatch.setattr(run_module, "run_pipeline", fake_run_pipeline)
+
+    run_module.main(["--job-id", job_id, "--from-step", "select"])
+
+    with db_module.get_session() as session:
+        assert session.get(Clip, f"{job_id}_c1") is None

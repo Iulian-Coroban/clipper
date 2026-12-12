@@ -97,6 +97,11 @@ SEGMENT_ID_RE = re.compile(r"^S(\d+)$")
 HOOK_MAX_WORDS = 8
 SELECT_MAX_S = 35.0
 
+_HASHTAG_DIACRITICS = str.maketrans(
+    {"ă": "a", "â": "a", "î": "i", "ș": "s", "ş": "s", "ț": "t", "ţ": "t"}
+)
+_HASHTAG_WHITESPACE_RE = re.compile(r"\s+")
+
 # 4096 nu ajunge pentru claude-haiku-5-5 cu schema JSON structurată (output_config) —
 # trunchiere reală (stop_reason=max_tokens), observată empiric pe episoade de 20-35 min
 # cu 6-8 candidați; claude-sonnet-5-5 nu a avut nevoie de atât, dar păstrăm aceeași
@@ -506,10 +511,24 @@ def _parse_clips_response(response) -> list[dict]:
     return [c for c in clips if isinstance(c, dict)]
 
 
+def _normalize_hashtag(tag: str) -> str:
+    """lowercase, fără diacritice, fără spații; `#` păstrat/adăugat la final.
+
+    Un tag care devine gol după normalizare (ex. doar spații) e aruncat —
+    apelantul filtrează șirurile goale din rezultat.
+    """
+    body = tag.strip().lstrip("#")
+    body = body.lower().translate(_HASHTAG_DIACRITICS)
+    body = _HASHTAG_WHITESPACE_RE.sub("", body)
+    return f"#{body}" if body else ""
+
+
 def _normalize_clip(clip: dict) -> dict:
     """Corectează abateri minore de format fără să arunce clipul.
 
-    - hashtag-uri duplicate (case-insensitive) -> eliminate, ordinea păstrată
+    - hashtag-uri: lowercase, fără diacritice, fără spații, fără dubluri (pe
+      forma normalizată) -- ordinea păstrată. Dacă modelul trimite sub 4,
+      păstrăm ce a trimis (nu inventăm altele, ca să completăm).
     - score > 1 -> presupunem scală 0-10 (cum a răspuns modelul la testare) și împărțim la 10
     - hook cu peste HOOK_MAX_WORDS cuvinte -> doar logăm un warning, nu tăiem textul
     """
@@ -519,10 +538,10 @@ def _normalize_clip(clip: dict) -> dict:
     seen: set[str] = set()
     deduped: list[str] = []
     for tag in hashtags:
-        key = tag.lower()
-        if key not in seen:
-            seen.add(key)
-            deduped.append(tag)
+        normalized = _normalize_hashtag(tag)
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            deduped.append(normalized)
     clip["hashtags"] = deduped
 
     score = clip.get("score")

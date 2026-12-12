@@ -31,6 +31,12 @@ def _add_missing_columns() -> None:
     if "eta_seconds" not in columns:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE job ADD COLUMN eta_seconds REAL"))
+    if "updated_at" not in columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE job ADD COLUMN updated_at DATETIME"))
+            # Rândurile vechi n-au updated_at -- created_at e cea mai bună aproximare
+            # (altfel ar părea toate "abandonate de la începutul timpului").
+            conn.execute(text("UPDATE job SET updated_at = created_at WHERE updated_at IS NULL"))
 
 
 def get_session() -> Session:

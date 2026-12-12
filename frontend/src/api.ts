@@ -14,6 +14,17 @@ export type Job = {
   error?: string | null;
 };
 
+export type JobSummary = {
+  id: string;
+  filename?: string | null;
+  status: JobStatus;
+  step?: string | null;
+  progress?: number;
+  created_at: string;
+  clip_count: number;
+  thumb_url?: string | null;
+};
+
 export type ApiClip = {
   id: string;
   clip_id: string;
@@ -75,6 +86,10 @@ export function createJob(file: File): Promise<{ id: string }> {
     method: "POST",
     body: formData,
   });
+}
+
+export function listJobs(limit = 10): Promise<{ jobs: JobSummary[] }> {
+  return request<{ jobs: JobSummary[] }>(`/jobs?limit=${limit}`);
 }
 
 export function getJob(jobId: string): Promise<Job> {
