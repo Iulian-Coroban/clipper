@@ -91,7 +91,7 @@ function ClipPreview({
           video.currentTime = previewStart;
         }
       }}
-      className="group relative aspect-[9/12] cursor-pointer overflow-hidden bg-black"
+      className="group relative aspect-[9/16] cursor-pointer overflow-hidden bg-black"
     >
       {videoUrl ? (
         <video
@@ -231,16 +231,16 @@ export default function Results() {
         </button>
       </header>
 
-      <main className="mx-auto max-w-7xl px-6 py-12">
-        <p className="mb-3 text-sm font-medium uppercase tracking-[0.3em] text-violet-400">
+      <main className="mx-auto max-w-[1800px] px-6 py-12 2xl:px-12">
+        <p className="mb-3 text-base font-medium uppercase tracking-[0.3em] text-violet-400">
           Rezultatele tale
         </p>
 
-        <h1 className="text-4xl font-bold">
+        <h1 className="text-5xl font-bold">
           Clipurile tale sunt gata.
         </h1>
 
-        <p className="mt-4 text-gray-400">
+        <p className="mt-4 text-lg text-gray-400">
           Am găsit {clips.length} fragmente din{" "}
           <span className="text-gray-200">
             {fileName || "videoclipul tău"}
@@ -295,30 +295,30 @@ export default function Results() {
         )}
 
         {!loading && clips.length > 0 && (
-          <div className="mt-10 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="mt-10 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:gap-8">
             {clips.map((clip, index) => (
               <div
                 key={clip.id}
-                className="overflow-hidden rounded-2xl border border-white/10 bg-[#191a20] transition hover:border-violet-500/40"
+                className="flex h-full flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#191a20] transition hover:border-violet-500/40"
               >
                 <ClipPreview
                   clip={clip}
                   onClick={() => setSelectedClip(clip)}
                 />
 
-                <div className="p-5">
+                <div className="flex flex-1 flex-col p-6">
                   <div className="mb-3 flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium uppercase tracking-wider text-violet-400">
+                    <span className="text-sm font-medium uppercase tracking-wider text-violet-400">
                       CLIP {clip.clipLabel ?? clip.id}
                     </span>
 
                     <div className="flex items-center gap-2">
-                      <span className="rounded-full bg-violet-500/15 px-3 py-1 text-xs text-violet-300">
+                      <span className="rounded-full bg-violet-500/15 px-3 py-1 text-sm text-violet-300">
                         #{index + 1}
                       </span>
 
                       {recommendationLabel(clip.score) && (
-                        <span className="rounded-full bg-emerald-500/15 px-3 py-1 text-xs text-emerald-300">
+                        <span className="rounded-full bg-emerald-500/15 px-3 py-1 text-sm text-emerald-300">
                           {recommendationLabel(clip.score)}
                         </span>
                       )}
@@ -326,72 +326,70 @@ export default function Results() {
                   </div>
 
                   <div className="mb-2">
-                    <h2 className="text-lg font-semibold">
+                    <h2 className="text-xl font-semibold">
                       {clip.hook}
                     </h2>
 
-                    <span className="mt-2 inline-block rounded bg-violet-500/15 px-2 py-1 text-[10px] font-medium text-violet-300">
+                    <span className="mt-2 inline-block rounded bg-violet-500/15 px-2 py-1 text-xs font-medium text-violet-300">
                       Generat cu AI
                     </span>
                   </div>
 
-                  <p className="mt-3 text-sm text-gray-400">
+                  <p className="mt-3 text-base text-gray-400">
                     {clip.caption}
                   </p>
 
-                  <span className="mt-2 inline-block rounded bg-violet-500/15 px-2 py-1 text-[10px] font-medium text-violet-300">
-                    Generat cu AI
-                  </span>
-
-                  <div className="mt-4 rounded-lg border border-white/10 bg-white/[0.03] p-3">
-                    <p className="text-xs font-semibold text-violet-300">
+                  <div className="mt-4 rounded-lg border border-white/10 bg-white/[0.03] p-4">
+                    <p className="text-sm font-semibold text-violet-300">
                       De ce l-am ales
                     </p>
 
-                    <p className="mt-1 text-sm text-gray-400">
+                    <p className="mt-1 text-base text-gray-400">
                       {clip.reason || "Nu este disponibilă o explicație pentru acest fragment."}
                     </p>
                   </div>
 
-                  <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-4 text-xs text-gray-500">
+                  <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-4 text-sm text-gray-500">
                     <span>{clip.duration}</span>
                     <span>Format 9:16</span>
                   </div>
 
-                  <p className="mt-3 text-xs text-violet-300">
+                  <p className="mt-3 text-sm text-violet-300">
                     {clip.hashtags.map(formatHashtag).join(" ")}
                   </p>
 
-                  {clip.videoUrl && (
-                    <a
-                      href={clip.videoUrl}
-                      download={`clip-${clip.clipLabel ?? clip.id}.mp4`}
-                      className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-violet-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-violet-500"
-                    >
-                      <svg
-                        className="h-4 w-4"
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
+                  <div className="mt-auto space-y-3 pt-5">
+                    {clip.videoUrl && (
+                      <a
+                        href={clip.videoUrl}
+                        download={`clip-${clip.clipLabel ?? clip.id}.mp4`}
+                        className="flex w-full items-center justify-center gap-2 rounded-lg bg-violet-600 px-4 py-3 text-base font-semibold text-white transition hover:bg-violet-500"
                       >
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth="2"
-                          d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5 5-5M12 15V3"
-                        />
-                      </svg>
+                        <svg
+                          className="h-4 w-4"
+                          fill="none"
+                          stroke="currentColor"
+                          viewBox="0 0 24 24"
+                        >
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            strokeWidth="2"
+                            d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5 5-5M12 15V3"
+                          />
+                        </svg>
 
-                      Descarcă clipul
-                    </a>
-                  )}
+                        Descarcă clipul
+                      </a>
+                    )}
 
-                  <button
-                    onClick={() => setEditingClip(clip)}
-                    className="mt-3 w-full rounded-lg border border-violet-500/40 px-4 py-3 text-sm font-semibold text-violet-300 transition hover:bg-violet-500/10"
-                  >
-                    Editează clipul
-                  </button>
+                    <button
+                      onClick={() => setEditingClip(clip)}
+                      className="w-full rounded-lg border border-violet-500/40 px-4 py-3 text-base font-semibold text-violet-300 transition hover:bg-violet-500/10"
+                    >
+                      Editează clipul
+                    </button>
+                  </div>
                 </div>
               </div>
             ))}
@@ -411,7 +409,7 @@ export default function Results() {
           onClick={() => setSelectedClip(null)}
         >
           <div
-            className="relative w-full max-w-4xl overflow-hidden rounded-2xl border border-white/10 bg-[#191a20] shadow-2xl"
+            className="relative w-full max-w-5xl overflow-hidden rounded-2xl border border-white/10 bg-[#191a20] shadow-2xl"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
