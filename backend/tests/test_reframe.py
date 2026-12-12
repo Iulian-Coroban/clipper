@@ -1,0 +1,237 @@
+from __future__ import annotations
+
+import shutil
+import subprocess
+from itertools import pairwise
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from app.config import Settings
+from app.pipeline import reframe as rf
+from app.pipeline import render
+from app.schemas import Reframe, read_json
+
+FIXTURE = Path(__file__).resolve().parents[2] / "eval" / "fixtures" / "fake_job"
+
+needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg lipsește")
+
+
+def F(cx: float, w: float = 200, cy: float = 400, score: float = 0.9) -> rf.Face:
+    return rf.Face(cx=cx, cy=cy, w=w, h=w, score=score)
+
+
+# ---------------------------------------------------------------- alegerea feței
+
+
+def test_filter_drops_small_faces_and_bottom_overlay() -> None:
+    real = F(900, w=160)
+    overlay = rf.Face(cx=125, cy=944, w=118, h=118, score=0.94)  # colțul stânga-jos din ep1
+    tiny = F(400, w=60)
+    low_big = rf.Face(cx=900, cy=1000, w=200, h=200, score=0.9)
+    assert rf.filter_faces([real, overlay, tiny, low_big], src_h=1080) == [real]
+
+
+def test_pick_largest_without_history() -> None:
+    assert rf.pick_face([F(300, w=150), F(1300, w=250)], prev_cx=None).cx == 1300
+
+
+def test_pick_keeps_tracked_face_when_sizes_are_similar() -> None:
+    # Cadru larg cu doi oameni: nu sărim pe celălalt doar pentru că e cu 5% mai mare.
+    faces = [F(764, w=157), F(1289, w=165)]
+    assert rf.pick_face(faces, prev_cx=780).cx == 764
+
+
+def test_pick_switches_when_other_face_is_much_bigger() -> None:
+    assert rf.pick_face([F(764, w=100), F(1289, w=300)], prev_cx=780).cx == 1289
+
+
+def test_track_marks_missing_samples() -> None:
+    samples = [[F(900)], [], [F(910)]]
+    assert rf.track(samples, src_h=1080) == [900, None, 910]
+
+
+# ---------------------------------------------------------------- netezire / keyframes
+
+
+def test_keyframes_about_one_per_second_and_relative_times() -> None:
+    times = [i / 4 for i in range(41)]  # 10 s la 4 fps
+    centers = [960.0] * 41
+    kfs = rf.keyframes_from_track(times, centers, crop_w=606, src_w=1920)
+    assert [k.t for k in kfs] == [float(i) for i in range(11)]
+    assert all(k.x == 657.0 for k in kfs)
+
+
+def test_keyframes_clamped_to_frame() -> None:
+    times = [0.0, 0.25, 0.5]
+    kfs = rf.keyframes_from_track(times, [10.0, 10.0, 10.0], crop_w=606, src_w=1920)
+    assert {k.x for k in kfs} == {0.0}
+    kfs = rf.keyframes_from_track(times, [1915.0] * 3, crop_w=606, src_w=1920)
+    assert {k.x for k in kfs} == {1920 - 606}
+
+
+def test_median_removes_single_outlier() -> None:
+    times = [i / 4 for i in range(9)]
+    centers = [960.0] * 4 + [400.0] + [960.0] * 4  # o detecție greșită izolată
+    kfs = rf.keyframes_from_track(times, centers, crop_w=606, src_w=1920)
+    assert {k.x for k in kfs} == {657.0}
+
+
+def test_camera_cut_jumps_instead_of_panning() -> None:
+    times = [i / 4 for i in range(16)]
+    centers = [600.0] * 8 + [1400.0] * 8  # tăietură la t=2.0
+    kfs = rf.keyframes_from_track(times, centers, crop_w=606, src_w=1920)
+    before = [k for k in kfs if k.t < 2.0]
+    after = [k for k in kfs if k.t >= 2.0]
+    assert before[-1].t == pytest.approx(2.0 - rf.CUT_EPS_S)
+    assert before[-1].x == pytest.approx(600 - 303)
+    assert after[0].x == pytest.approx(1400 - 303)  # fără EMA care să ducă poziția veche în planul nou
+
+
+def test_gaps_hold_last_position() -> None:
+    times = [i / 4 for i in range(8)]
+    centers = [None, None, 900.0, 900.0, None, None, None, 900.0]
+    kfs = rf.keyframes_from_track(times, centers, crop_w=606, src_w=1920)
+    assert {k.x for k in kfs} == {597.0}
+
+
+# ---------------------------------------------------------------- run pe fake_job cu video sintetic
+
+
+class BrightBoxDetector:
+    """Detector fals: „fața” e pătratul alb din video-ul sintetic."""
+
+    def detect(self, frame: np.ndarray) -> list[rf.Face]:
+        mask = frame.mean(axis=2) > 200
+        if not mask.any():
+            return []
+        ys, xs = np.nonzero(mask)
+        w = float(xs.max() - xs.min() + 1)
+        return [rf.Face(cx=float(xs.mean()), cy=float(ys.mean()), w=w, h=w, score=1.0)]
+
+
+def _synthetic_job(tmp_path: Path) -> Path:
+    """fake_job + video 24 s 1280x720: pătrat alb 160 px care merge spre dreapta 40 px/s până la 15 s."""
+    job = tmp_path / "job"
+    shutil.copytree(FIXTURE, job)
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "lavfi", "-i", "color=c=black:size=1280x720:rate=25:duration=24",
+            "-f", "lavfi", "-i", "color=c=white:size=160x160:rate=25:duration=24",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=24",
+            "-filter_complex", "[0:v][1:v]overlay=x='100+40*t':y=200:enable='lt(t,15)'[v]",
+            "-map", "[v]", "-map", "2:a",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-shortest",
+            str(job / "input.mp4"),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return job
+
+
+@needs_ffmpeg
+def test_run_fake_job(tmp_path: Path, monkeypatch) -> None:
+    job = _synthetic_job(tmp_path)
+    monkeypatch.setattr(rf, "make_detector", lambda w, h: BrightBoxDetector())
+
+    rf.run(job, Settings())
+
+    c1 = read_json(job / "reframe" / "c1.json", Reframe)  # 0.25–14.5: pătratul e vizibil
+    assert c1.mode == "face"
+    assert (c1.src_w, c1.src_h, c1.crop_w, c1.crop_h) == (1280, 720, 404, 720)
+    assert c1.keyframes[0].t == 0.0
+    assert c1.keyframes[-1].t <= 14.25
+    gaps = [b.t - a.t for a, b in pairwise(c1.keyframes)]
+    assert max(gaps) == pytest.approx(0.96)  # pas 0,24 s la 25 fps → cel mai aproape de 1 s
+    # Centrul pătratului = 180 + 40*(clip.start + t); x = centru − 202.
+    # La viteză constantă, EMA rămâne în urmă cu v·dt·(1−α)/α (≈22 px aici).
+    lag = 40 * 0.24 * (1 - rf.EMA_ALPHA) / rf.EMA_ALPHA
+    for k in c1.keyframes[3:-1]:
+        expected = 180 + 40 * (0.25 + k.t) - 202 - lag
+        assert k.x == pytest.approx(expected, abs=8)
+    assert all(b.x >= a.x for a, b in pairwise(c1.keyframes))
+
+    c2 = read_json(job / "reframe" / "c2.json", Reframe)  # 15–23: pătratul a dispărut
+    assert c2.mode == "blur_fallback"
+    assert not list((job / "reframe").glob("*.tmp.*"))
+
+
+@needs_ffmpeg
+def test_run_cache_and_force(tmp_path: Path, monkeypatch) -> None:
+    job = _synthetic_job(tmp_path)
+    calls: list[int] = []
+
+    class Counting(BrightBoxDetector):
+        def detect(self, frame):
+            calls.append(1)
+            return super().detect(frame)
+
+    monkeypatch.setattr(rf, "make_detector", lambda w, h: Counting())
+    (job / "reframe").mkdir()
+    (job / "reframe" / "c1.json").write_text("{}")  # c1 „există”, doar c2 se calculează
+
+    rf.run(job, Settings())
+    n_c2 = len(calls)
+    assert 30 <= n_c2 <= 34  # 8 s la ~4 fps
+    assert (job / "reframe" / "c1.json").read_text() == "{}"
+
+    calls.clear()
+    rf.run(job, Settings())
+    assert calls == []
+
+    rf.run(job, Settings(), force=True)
+    assert len(calls) > n_c2
+
+
+@needs_ffmpeg
+def test_reframe_then_render_fake_job(tmp_path: Path, monkeypatch) -> None:
+    """Pan-ul din reframe ajunge în render: pătratul rămâne în cadrul 9:16 tot clipul."""
+    job = _synthetic_job(tmp_path)
+    monkeypatch.setattr(rf, "make_detector", lambda w, h: BrightBoxDetector())
+    monkeypatch.setattr(render, "ENCODERS", [("libx264", render.X264_ARGS)])
+    rf.run(job, Settings())
+    render.run(job, Settings())
+
+    for t in (1.0, 7.0, 13.0):  # fără reframe, la 13 s pătratul ar fi ieșit din crop-ul pe centru
+        frame = subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-ss", str(t), "-i", str(job / "out" / "c1.mp4"),
+                "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout
+        img = np.frombuffer(frame, np.uint8).reshape(1920, 1080)
+        assert (img > 200).sum() > 100_000, f"pătratul lipsește din cadru la t={t}"
+
+
+def test_yunet_loads_and_finds_nothing_on_black() -> None:
+    if not rf.MODEL_PATH.exists():
+        pytest.skip("modelul YuNet nu e descărcat")
+    det = rf.YuNetDetector(rf.MODEL_PATH, 1920, 1080)
+    assert det.detect(np.zeros((1080, 1920, 3), np.uint8)) == []
+
+
+def test_missing_model_raises(tmp_path: Path) -> None:
+    with pytest.raises(rf.ReframeError, match="YuNet"):
+        rf.YuNetDetector(tmp_path / "nope.onnx", 1920, 1080)
+
+
+def test_small_camera_cut_still_jumps() -> None:
+    # ep1, c1 la ~13 s: invitatul cu cagulă (cx≈930) → prezentatorul (cx≈825), ambii pe lângă centru.
+    times = [i / 4 for i in range(12)]
+    centers = [930.0] * 6 + [825.0] * 6
+    kfs = rf.keyframes_from_track(times, centers, crop_w=606, src_w=1920)
+    after = [k for k in kfs if k.t >= 1.5]
+    assert after[0].x == pytest.approx(825 - 303)
+
+
+def test_slow_head_motion_is_not_a_cut() -> None:
+    times = [i / 4 for i in range(12)]
+    centers = [900.0 - 30 * i for i in range(12)]  # se apleacă: 30 px / eșantion
+    kfs = rf.keyframes_from_track(times, centers, crop_w=606, src_w=1920)
+    assert not any(b.t - a.t < 0.1 for a, b in pairwise(kfs))  # fără perechi de tăietură
