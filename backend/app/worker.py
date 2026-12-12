@@ -19,17 +19,16 @@ import logging
 from pathlib import Path
 
 from redis import Redis
-from rq import Queue, Worker
+from rq import Worker
 
 from app.config import get_settings
 from app.db import get_session
 from app.models import Clip, Job
 from app.pipeline.run import STEPS, run_pipeline
+from app.queue import get_queue
 from app.schemas import Clips, read_json
 
 logger = logging.getLogger(__name__)
-
-QUEUE_NAME = "clipper"
 
 STEP_WEIGHTS: dict[str, float] = {
     "ingest": 5,
@@ -140,8 +139,7 @@ def _load_clips_into_db(job_dir: Path, job_id: str) -> None:
 def main() -> None:
     settings = get_settings()
     redis_conn = Redis.from_url(settings.redis_url)
-    queue = Queue(QUEUE_NAME, connection=redis_conn)
-    worker = Worker([queue], connection=redis_conn)
+    worker = Worker([get_queue()], connection=redis_conn)
     worker.work()
 
 

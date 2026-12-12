@@ -36,3 +36,8 @@ build-backend = "setuptools.build_meta"
 
 [tool.ruff]
 line-length = 100
+
+[tool.ruff.lint.per-file-ignores]
+# FastAPI cere File(...)/Depends(...) ca default de parametru -- e pattern-ul
+# cadrului, nu un bug (B008 e gândit pentru funcții obișnuite).
+"app/api/*.py" = ["B008"]
