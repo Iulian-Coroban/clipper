@@ -38,3 +38,6 @@ data/jobs/*
 .vscode/
 .idea/
 .DS_Store
+
+# TypeScript build cache
+*.tsbuildinfo
