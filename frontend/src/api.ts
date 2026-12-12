@@ -10,6 +10,7 @@ export type Job = {
   status: JobStatus;
   step?: string | null;
   progress?: number;
+  eta_seconds?: number | null;
   error?: string | null;
 };
 

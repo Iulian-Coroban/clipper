@@ -10,6 +10,16 @@ const steps = [
   { label: "Se finalizează procesarea", threshold: 100 },
 ];
 
+function formatEta(etaSeconds?: number | null): string | null {
+  if (etaSeconds == null || etaSeconds < 0) return null;
+
+  if (etaSeconds < 60) {
+    return `≈ ${Math.round(etaSeconds)} s`;
+  }
+
+  return `≈ ${Math.round(etaSeconds / 60)} min rămase`;
+}
+
 function getStepIndex(step?: string | null, progress = 0) {
   if (progress >= 100) return 4;
 
@@ -104,6 +114,7 @@ export default function Processing() {
   );
 
   const activeStep = getStepIndex(job?.step, progress);
+  const eta = formatEta(job?.eta_seconds);
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#101114] px-6 text-white">
@@ -132,8 +143,14 @@ export default function Processing() {
               Progresul procesării
             </span>
 
-            <span className="font-mono text-lg font-semibold text-violet-300">
-              {Math.round(progress)}%
+            <span className="flex items-baseline gap-2">
+              <span className="font-mono text-lg font-semibold text-violet-300">
+                {Math.round(progress)}%
+              </span>
+
+              {eta && (
+                <span className="text-xs text-gray-500">{eta}</span>
+              )}
             </span>
           </div>
 
