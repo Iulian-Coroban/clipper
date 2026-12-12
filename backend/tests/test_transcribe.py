@@ -403,3 +403,94 @@ def test_accepts_kwarg() -> None:
     assert transcribe.accepts_kwarg(explicit, "progress_callback")
     assert not transcribe.accepts_kwarg(only_kwargs, "progress_callback")
     assert not transcribe.accepts_kwarg(print, "progress_callback")
+
+
+# --- WHISPER_THREADS / WHISPER_BATCH_SIZE (CPU) ------------------------------
+
+
+def _cpu_settings(tmp_path: Path, **overrides) -> Settings:
+    return Settings(
+        whisper_model="large-v3-turbo",
+        whisper_device="cpu",
+        whisper_compute_type="int8",
+        data_dir=str(tmp_path / "data"),
+        **overrides,
+    )
+
+
+def test_threads_passed_to_load_model_on_cpu_when_set(
+    job_dir: Path, tmp_path: Path, fake: FakeWhisperX, monkeypatch
+) -> None:
+    import sys
+
+    set_calls: list[int] = []
+    monkeypatch.setitem(
+        sys.modules, "torch", SimpleNamespace(set_num_threads=lambda n: set_calls.append(n))
+    )
+
+    settings = _cpu_settings(tmp_path, whisper_threads=8)
+    transcribe.run(job_dir, settings)
+
+    _, kwargs = fake.call("load_model")
+    assert kwargs["threads"] == 8
+    assert set_calls == [8]
+
+
+def test_threads_not_passed_on_cpu_when_zero(
+    job_dir: Path, tmp_path: Path, fake: FakeWhisperX
+) -> None:
+    settings = _cpu_settings(tmp_path, whisper_threads=0)
+    transcribe.run(job_dir, settings)
+
+    _, kwargs = fake.call("load_model")
+    assert "threads" not in kwargs
+
+
+def test_threads_not_passed_on_cuda_even_if_set(
+    job_dir: Path, settings: Settings, fake: FakeWhisperX
+) -> None:
+    # fixture `settings` e pe cuda; threads nu are efect decât pe cpu.
+    settings.whisper_threads = 8
+    transcribe.run(job_dir, settings)
+
+    _, kwargs = fake.call("load_model")
+    assert "threads" not in kwargs
+
+
+def test_batch_size_from_settings(job_dir: Path, tmp_path: Path, fake: FakeWhisperX) -> None:
+    settings = _cpu_settings(tmp_path, whisper_batch_size=16)
+    transcribe.run(job_dir, settings)
+
+    _, kwargs = fake.call("transcribe")
+    assert kwargs["batch_size"] == 16
+
+
+def test_batch_size_defaults_to_four(job_dir: Path, settings: Settings, fake: FakeWhisperX) -> None:
+    transcribe.run(job_dir, settings)
+    _, kwargs = fake.call("transcribe")
+    assert kwargs["batch_size"] == 4
+
+
+def test_set_num_threads_called_before_alignment(
+    job_dir: Path, tmp_path: Path, fake: FakeWhisperX, monkeypatch
+) -> None:
+    import sys
+
+    order: list[str] = []
+    monkeypatch.setitem(
+        sys.modules,
+        "torch",
+        SimpleNamespace(set_num_threads=lambda n: order.append("set_num_threads")),
+    )
+    original_align = fake.align
+
+    def _tracking_align(*a, **kw):
+        order.append("align")
+        return original_align(*a, **kw)
+
+    fake.align = _tracking_align
+
+    settings = _cpu_settings(tmp_path, whisper_threads=4)
+    transcribe.run(job_dir, settings)
+
+    assert order == ["set_num_threads", "align"]
