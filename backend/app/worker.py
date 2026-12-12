@@ -29,7 +29,7 @@ from rq import Worker
 from app.config import get_settings
 from app.db import get_session
 from app.models import Clip, Job
-from app.pipeline import proxy
+from app.pipeline import eta, proxy
 from app.pipeline.run import STEPS, run_pipeline
 from app.queue import get_queue
 from app.schemas import Clips, read_json
@@ -70,6 +70,12 @@ def _update_job(job_id: str, **fields: object) -> None:
         session.commit()
 
 
+def _eta_seconds(job_id: str, step: str, fraction: float) -> float | None:
+    """Timpul rămas estimat (app.pipeline.eta); None dacă nu se poate estima."""
+    settings = get_settings()
+    return eta.remaining_s(Path(settings.data_dir) / "jobs" / job_id, settings, step, fraction)
+
+
 PROXY_AFTER_STEP = "transcribe"  # proxy-ul pornește când s-a terminat pasul ăsta
 
 
@@ -91,7 +97,12 @@ def _on_step(job_id: str, with_proxy: bool = False, enqueue_proxy=_enqueue_proxy
         if not proxy_queued and STEPS.index(step) > after:
             proxy_queued = True
             enqueue_proxy(job_id)
-        _update_job(job_id, step=step, progress=_PROGRESS_BEFORE.get(step, 0.0))
+        _update_job(
+            job_id,
+            step=step,
+            progress=_PROGRESS_BEFORE.get(step, 0.0),
+            eta_seconds=_eta_seconds(job_id, step, 0.0),
+        )
 
     return _callback
 
@@ -130,7 +141,7 @@ def _on_progress(job_id: str, clock=time.monotonic):
             return
         if last_write is not None and now - last_write < PROGRESS_MIN_INTERVAL_S:
             return
-        _update_job(job_id, progress=value)
+        _update_job(job_id, progress=value, eta_seconds=_eta_seconds(job_id, step, fraction))
         last_write, last_value = now, value
 
     return _callback
@@ -167,11 +178,11 @@ def process_job(job_id: str) -> None:
         # mai departe (reframe/subtitles/render) nu e implementat încă --
         # vrem ca GET /clips să arate ce avem, nu să fie gol.
         _load_clips_into_db(job_dir, job_id)
-        _update_job(job_id, status="failed", error=str(exc))
+        _update_job(job_id, status="failed", error=str(exc), eta_seconds=None)
         return
 
     _load_clips_into_db(job_dir, job_id)
-    _update_job(job_id, status="done", step=None, progress=100.0)
+    _update_job(job_id, status="done", step=None, progress=100.0, eta_seconds=0.0)
 
 
 def rerender_clip(job_id: str, clip_id: str) -> None:
