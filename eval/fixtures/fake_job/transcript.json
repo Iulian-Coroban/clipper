@@ -1,0 +1,54 @@
+{
+  "language": "ro",
+  "duration": 23.5,
+  "words": [
+    {"w": "Deci", "start": 0.50, "end": 0.78, "speaker": "SPK_1", "score": 0.95},
+    {"w": "tu", "start": 0.80, "end": 0.92, "speaker": "SPK_1", "score": 0.97},
+    {"w": "zici", "start": 0.95, "end": 1.20, "speaker": "SPK_1", "score": 0.93},
+    {"w": "că", "start": 1.22, "end": 1.35, "speaker": "SPK_1", "score": 0.90},
+    {"w": "n-ai", "start": 1.38, "end": 1.60, "speaker": "SPK_1", "score": 0.88},
+    {"w": "mințit", "start": 1.62, "end": 2.00, "speaker": "SPK_1", "score": 0.91},
+    {"w": "niciodată?", "start": 2.05, "end": 2.70, "speaker": "SPK_1", "score": 0.94},
+
+    {"w": "Niciodată.", "start": 3.40, "end": 4.10, "speaker": "SPK_0", "score": 0.96},
+    {"w": "Pe", "start": 4.30, "end": 4.42, "speaker": "SPK_0", "score": 0.89},
+    {"w": "bune,", "start": 4.45, "end": 4.80, "speaker": "SPK_0", "score": 0.92},
+    {"w": "îți", "start": 4.95, "end": 5.10, "speaker": "SPK_0", "score": 0.87},
+    {"w": "jur.", "start": 5.12, "end": 5.50, "speaker": "SPK_0", "score": 0.93},
+
+    {"w": "Știți", "start": 6.40, "end": 6.80, "speaker": "SPK_1", "score": 0.90},
+    {"w": "că", "start": 6.82, "end": 6.95, "speaker": "SPK_1", "score": 0.91},
+    {"w": "țânțarul", "start": 6.98, "end": 7.60, "speaker": "SPK_1", "score": 0.84},
+    {"w": "își", "start": 7.62, "end": 7.80, "speaker": "SPK_1", "score": 0.86},
+    {"w": "iubește", "start": 7.82, "end": 8.30, "speaker": "SPK_1", "score": 0.90},
+    {"w": "mâinile?", "start": 8.32, "end": 9.00, "speaker": "SPK_1", "score": 0.88},
+
+    {"w": "Ce", "start": 9.80, "end": 9.95, "speaker": "SPK_0", "score": 0.95},
+    {"w": "întrebare", "start": 9.98, "end": 10.50, "speaker": "SPK_0", "score": 0.93},
+    {"w": "e", "start": 10.52, "end": 10.60, "speaker": "SPK_0", "score": 0.80},
+    {"w": "asta?", "start": 10.62, "end": 11.10, "speaker": "SPK_0", "score": 0.94},
+    {"w": "Hai", "start": 11.70, "end": 11.90, "speaker": "SPK_0", "score": 0.92},
+    {"w": "să", "start": 11.92, "end": 12.00, "speaker": "SPK_0", "score": 0.90},
+    {"w": "trecem", "start": 12.02, "end": 12.40, "speaker": "SPK_0", "score": 0.91},
+    {"w": "mai", "start": 12.42, "end": 12.55, "speaker": "SPK_0", "score": 0.93},
+    {"w": "departe,", "start": 12.58, "end": 13.10, "speaker": "SPK_0", "score": 0.92},
+    {"w": "că", "start": 13.20, "end": 13.30, "speaker": "SPK_0", "score": 0.89},
+    {"w": "mă", "start": 13.32, "end": 13.42, "speaker": "SPK_0", "score": 0.88},
+    {"w": "stresezi.", "start": 13.45, "end": 14.10, "speaker": "SPK_0", "score": 0.90},
+
+    {"w": "Poligraful", "start": 15.20, "end": 15.90, "speaker": "SPK_1", "score": 0.93},
+    {"w": "zice", "start": 15.92, "end": 16.20, "speaker": "SPK_1", "score": 0.95},
+    {"w": "altceva.", "start": 16.22, "end": 16.90, "speaker": "SPK_1", "score": 0.94},
+    {"w": "Ai", "start": 17.60, "end": 17.75, "speaker": "SPK_1", "score": 0.91},
+    {"w": "picat", "start": 17.78, "end": 18.10, "speaker": "SPK_1", "score": 0.92},
+    {"w": "la", "start": 18.12, "end": 18.20, "speaker": "SPK_1", "score": 0.90},
+    {"w": "prima", "start": 18.22, "end": 18.55, "speaker": "SPK_1", "score": 0.93},
+    {"w": "întrebare.", "start": 18.58, "end": 19.30, "speaker": "SPK_1", "score": 0.94},
+
+    {"w": "Imposibil!", "start": 19.90, "end": 20.70, "speaker": "SPK_0", "score": 0.96},
+    {"w": "Aparatul", "start": 21.00, "end": 21.50, "speaker": "SPK_0", "score": 0.92},
+    {"w": "ăsta", "start": 21.52, "end": 21.80, "speaker": "SPK_0", "score": null},
+    {"w": "e", "start": 21.82, "end": 21.90, "speaker": "SPK_0", "score": 0.85},
+    {"w": "stricat.", "start": 21.92, "end": 22.60, "speaker": "SPK_0", "score": 0.93}
+  ]
+}

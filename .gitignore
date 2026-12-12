@@ -39,5 +39,8 @@ data/jobs/*
 .idea/
 .DS_Store
 
+# Local (per calculator)
+CLAUDE.local.md
+scratch/
 # TypeScript build cache
 *.tsbuildinfo
