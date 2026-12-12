@@ -38,3 +38,7 @@ data/jobs/*
 .vscode/
 .idea/
 .DS_Store
+
+# Local (per calculator)
+CLAUDE.local.md
+scratch/

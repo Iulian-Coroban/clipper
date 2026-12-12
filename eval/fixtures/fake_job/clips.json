@@ -1,0 +1,26 @@
+{
+  "clips": [
+    {
+      "id": "c1",
+      "start": 0.25,
+      "end": 14.5,
+      "segments": ["S1", "S2", "S3", "S4"],
+      "hook": "A jurat că n-a mințit niciodată",
+      "caption": "Și apoi a venit întrebarea cu țânțarul 🦟",
+      "hashtags": ["#poligraf", "#selly", "#minciuna"],
+      "reason": "Negare fermă urmată de o întrebare absurdă care îl scoate din ritm.",
+      "score": 0.88
+    },
+    {
+      "id": "c2",
+      "start": 15.0,
+      "end": 23.0,
+      "segments": ["S5", "S6"],
+      "hook": "Poligraful l-a dat de gol",
+      "caption": "„Aparatul ăsta e stricat” 😂",
+      "hashtags": ["#poligraf", "#selly", "#verdict"],
+      "reason": "Verdict direct și reacție de negare amuzantă — payoff imediat.",
+      "score": 0.82
+    }
+  ]
+}
