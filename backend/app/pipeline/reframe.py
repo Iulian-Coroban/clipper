@@ -3,15 +3,17 @@ Pasul 6: reframe.
 
 Responsabil: Persoana 1 (video).
 
-Citește: data/jobs/{job_id}/input.mp4
+Citește: sursa jobului (meta.json → source_path: original.* sau input.mp4)
          data/jobs/{job_id}/clips.json (app.schemas.Clips)
 Scrie: data/jobs/{job_id}/reframe/{clip_id}.json (app.schemas.Reframe), câte unul per clip
 
 Pentru fiecare clip, decide unde se așază fereastra 9:16 (crop_w x src_h) în
 cadrul 16:9, ca să urmărească fața principală:
 
-  1. OpenCV sare la clip.start (CAP_PROP_POS_MSEC) și eșantionează ~4 fps:
-     grab() pe toate cadrele, retrieve() doar pe cele folosite;
+  1. ffmpeg decodează doar intervalul clipului din SURSĂ (`-ss` înainte de `-i`,
+     `fps=4`, scalat la 640 px lățime, rawvideo bgr24 pe stdout). OpenCV din
+     opencv-python-headless nu decodează garantat AV1, iar sursa nu mai e
+     re-encodată la ingest. Coordonatele fețelor sunt scalate înapoi la sursă;
   2. detecție de fețe cu YuNet (cv2.FaceDetectorYN). MediaPipe short-range
      (blaze_face_short_range) a fost testat pe ep1 și rata fețele din cadrele
      largi (doi oameni la masă) și invitatul cu cagulă — e făcut pentru fețe
@@ -35,6 +37,9 @@ clipul respectiv este sărit.
 from __future__ import annotations
 
 import logging
+import subprocess
+import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -45,17 +50,17 @@ import cv2
 import numpy as np
 
 from app.config import Settings
+from app.pipeline.ingest import IngestError, source_video
 from app.schemas import Clip, Clips, Keyframe, Reframe, read_json, write_json
 
 log = logging.getLogger(__name__)
 
-INPUT_NAME = "input.mp4"
 CLIPS_NAME = "clips.json"
 
 MODEL_PATH = Path(__file__).resolve().parents[2] / "models" / "face_detection_yunet_2023mar.onnx"
 
 SAMPLE_FPS = 4.0
-DETECT_WIDTH = 960  # YuNet rulează pe cadrul micșorat; fețele din cadrele largi rămân ~80 px
+ANALYSIS_WIDTH = 640  # ffmpeg scalează cadrele; fețele din cadrele largi rămân ~50 px (YuNet: ≥~20 px)
 SCORE_THRESHOLD = 0.7
 MIN_FACE_FRAC = 0.12  # fețe mai mici de 12% din înălțime = overlay-uri / fundal
 MAX_FACE_CENTER_Y = 0.8  # centrul feței în ultima cincime a cadrului = overlay
@@ -90,13 +95,12 @@ class Detector(Protocol):
 
 
 class YuNetDetector:
-    """cv2.FaceDetectorYN pe cadrul micșorat la DETECT_WIDTH; coordonatele revin în pixelii sursei."""
+    """cv2.FaceDetectorYN pe cadrele de analiză (deja micșorate de ffmpeg); coordonate în pixelii cadrului."""
 
-    def __init__(self, model: Path, src_w: int, src_h: int) -> None:
+    def __init__(self, model: Path, frame_w: int, frame_h: int) -> None:
         if not model.exists():
             raise ReframeError(f"Lipsește modelul YuNet: {model}")
-        self.scale = min(1.0, DETECT_WIDTH / src_w)
-        self.size = (round(src_w * self.scale), round(src_h * self.scale))
+        self.size = (frame_w, frame_h)
         self.det = cv2.FaceDetectorYN.create(str(model), "", self.size, SCORE_THRESHOLD, 0.3, 5000)
 
     def detect(self, frame_bgr: np.ndarray) -> list[Face]:
@@ -106,22 +110,15 @@ class YuNetDetector:
         _, faces = self.det.detect(img)
         if faces is None:
             return []
-        s = 1.0 / self.scale
         return [
-            Face(
-                cx=(x + w / 2) * s,
-                cy=(y + h / 2) * s,
-                w=w * s,
-                h=h * s,
-                score=score,
-            )
+            Face(cx=x + w / 2, cy=y + h / 2, w=w, h=h, score=score)
             # YuNet întoarce float32; convertim ca să nu ajungă 633.5999755859375 în JSON.
             for x, y, w, h, score in ((float(v) for v in (*f[:4], f[-1])) for f in faces)
         ]
 
 
-def make_detector(src_w: int, src_h: int) -> Detector:
-    return YuNetDetector(MODEL_PATH, src_w, src_h)
+def make_detector(frame_w: int, frame_h: int) -> Detector:
+    return YuNetDetector(MODEL_PATH, frame_w, frame_h)
 
 
 # ---------------------------------------------------------------- alegerea feței
@@ -219,27 +216,79 @@ def keyframes_from_track(
 # ---------------------------------------------------------------- video
 
 
-def sample_frames(
-    cap: cv2.VideoCapture, start: float, end: float, detector: Detector
-) -> tuple[list[float], list[list[Face]]]:
-    """Detecții la ~SAMPLE_FPS în [start, end]; timpii sunt relativi la start."""
-    fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
-    step = max(1, round(fps / SAMPLE_FPS))
-    n_frames = round((end - start) * fps)
+def analysis_size(src_w: int, src_h: int) -> tuple[int, int]:
+    """Dimensiunile (pare) ale cadrelor de analiză: ANALYSIS_WIDTH lățime, aspectul sursei."""
+    w = min(ANALYSIS_WIDTH, src_w) // 2 * 2
+    h = max(2, round(src_h * w / src_w / 2) * 2)
+    return w, h
 
-    cap.set(cv2.CAP_PROP_POS_MSEC, start * 1000.0)
+
+def frames_cmd(source: Path, start: float, duration: float, w: int, h: int) -> list[str]:
+    return [
+        "ffmpeg",
+        "-nostdin",
+        "-v", "error",
+        "-ss", f"{start:.3f}",
+        "-i", str(source),
+        "-t", f"{duration:.3f}",
+        "-an",
+        "-vf", f"fps={SAMPLE_FPS:g},scale={w}:{h}",
+        "-f", "rawvideo",
+        "-pix_fmt", "bgr24",
+        "pipe:1",
+    ]
+
+
+def iter_frames(source: Path, start: float, end: float, w: int, h: int) -> Iterator[np.ndarray]:
+    """Cadre BGR w×h la SAMPLE_FPS din [start, end], decodate de ffmpeg (merge și pe AV1 4K).
+
+    `-ss` înainte de `-i`: ffmpeg sare direct aproape de start, nu decodează episodul
+    de la început. stderr merge într-un fișier temporar, ca un pipe plin să nu-l blocheze.
+    """
+    frame_bytes = w * h * 3
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(
+            frames_cmd(source, start, end - start, w, h),
+            stdin=subprocess.DEVNULL,  # vezi ingest.py: altfel ffmpeg e oprit cu SIGTTIN în worker
+            stdout=subprocess.PIPE,
+            stderr=err,
+        )
+        assert proc.stdout is not None
+        try:
+            while True:
+                buf = proc.stdout.read(frame_bytes)
+                if len(buf) < frame_bytes:
+                    break
+                yield np.frombuffer(buf, np.uint8).reshape(h, w, 3)
+        finally:
+            proc.stdout.close()
+            if proc.poll() is None:
+                proc.kill()
+            rc = proc.wait()
+        if rc not in (0, -9):
+            err.seek(0)
+            raise ReframeError(
+                f"ffmpeg n-a putut citi {source.name} [{start:.2f}, {end:.2f}]: "
+                + err.read().decode("utf-8", "replace").strip()
+            )
+
+
+def sample_frames(
+    source: Path, start: float, end: float, detector: Detector, src_w: int, src_h: int
+) -> tuple[list[float], list[list[Face]]]:
+    """Detecții la SAMPLE_FPS în [start, end], în pixelii SURSEI; timpi relativi la start."""
+    w, h = analysis_size(src_w, src_h)
+    sx, sy = src_w / w, src_h / h
     times: list[float] = []
     samples: list[list[Face]] = []
-    for i in range(n_frames):
-        if not cap.grab():
-            break
-        if i % step:
-            continue
-        ok, frame = cap.retrieve()
-        if not ok:
-            break
-        times.append(i / fps)
-        samples.append(detector.detect(frame))
+    for i, frame in enumerate(iter_frames(source, start, end, w, h)):
+        times.append(i / SAMPLE_FPS)
+        samples.append(
+            [
+                Face(cx=f.cx * sx, cy=f.cy * sy, w=f.w * sx, h=f.h * sy, score=f.score)
+                for f in detector.detect(frame)
+            ]
+        )
     return times, samples
 
 
@@ -249,10 +298,10 @@ def crop_width(src_w: int, src_h: int) -> int:
 
 
 def reframe_clip(
-    cap: cv2.VideoCapture, clip: Clip, detector: Detector, src_w: int, src_h: int
+    source: Path, clip: Clip, detector: Detector, src_w: int, src_h: int
 ) -> Reframe:
     crop_w = crop_width(src_w, src_h)
-    times, samples = sample_frames(cap, clip.start, clip.end, detector)
+    times, samples = sample_frames(source, clip.start, clip.end, detector, src_w, src_h)
     centers = track(samples, src_h)
     found = sum(c is not None for c in centers)
     ratio = found / len(centers) if centers else 0.0
@@ -285,23 +334,16 @@ def run(job_dir: Path, settings: Settings, force: bool = False) -> None:
         log.info("reframe: toate cele %d fișiere există, sar pasul", len(clips.clips))
         return
 
-    video = job_dir / INPUT_NAME
-    if not video.exists():
-        raise ReframeError(f"Lipsește {video} — rulează întâi pasul ingest.")
-    cap = cv2.VideoCapture(str(video))
-    if not cap.isOpened():
-        raise ReframeError(f"OpenCV nu poate deschide {video}.")
     try:
-        src_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        src_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        detector = make_detector(src_w, src_h)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        for clip in pending:
-            reframe = reframe_clip(cap, clip, detector, src_w, src_h)
-            # Scriere atomică: un .json parțial nu trebuie să păcălească cache-ul.
-            path = out_dir / f"{clip.id}.json"
-            tmp = path.with_name(path.stem + ".tmp.json")
-            write_json(tmp, reframe)
-            tmp.replace(path)
-    finally:
-        cap.release()
+        source, src_w, src_h = source_video(job_dir)
+    except IngestError as e:
+        raise ReframeError(str(e)) from e
+    detector = make_detector(*analysis_size(src_w, src_h))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for clip in pending:
+        reframe = reframe_clip(source, clip, detector, src_w, src_h)
+        # Scriere atomică: un .json parțial nu trebuie să păcălească cache-ul.
+        path = out_dir / f"{clip.id}.json"
+        tmp = path.with_name(path.stem + ".tmp.json")
+        write_json(tmp, reframe)
+        tmp.replace(path)

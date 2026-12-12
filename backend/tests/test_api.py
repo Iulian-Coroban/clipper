@@ -174,6 +174,23 @@ def test_get_job_clips_with_rendered_video_and_source(api) -> None:
     assert clip["source_url"] == "/media/jobs/job1/input.mp4"
 
 
+def test_source_url_prefers_proxy(api) -> None:
+    # Sursă 4K/AV1: ingest o lasă ca original.mp4 (nu se servește), proxy.mp4 vine în fundal.
+    client, settings, _ = api
+    _add_job(settings, "job1", status="done", mode="full")
+    _add_clip("job1", "c1")
+    job_dir = Path(settings.data_dir) / "jobs" / "job1"
+    job_dir.mkdir(parents=True)
+    (job_dir / "original.mp4").write_bytes(b"x")
+
+    clip = client.get("/api/jobs/job1/clips").json()["clips"][0]
+    assert clip["source_url"] is None  # proxy-ul încă nu e gata
+
+    (job_dir / "proxy.mp4").write_bytes(b"x")
+    clip = client.get("/api/jobs/job1/clips").json()["clips"][0]
+    assert clip["source_url"] == "/media/jobs/job1/proxy.mp4"
+
+
 def test_get_job_transcript_not_found(api) -> None:
     client, settings, _ = api
     _add_job(settings, "job1")

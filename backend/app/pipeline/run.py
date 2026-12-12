@@ -15,6 +15,11 @@ Ordinea pașilor (fiecare citește outputul pasului anterior):
 Fiecare pas respectă regula de cache: dacă fișierul lui de output există
 deja și force=False, pasul este sărit.
 
+Progres: `on_step(step, index, total)` e apelat înainte de fiecare pas;
+`on_progress(step, fraction)` (opțional) primește progresul din interiorul
+pașilor care îl raportează — pașii al căror `run()` acceptă `on_progress`
+(azi: ingest). Pașii fără parametrul ăsta sunt apelați exact ca înainte.
+
 CLI:
     python -m app.pipeline.run --video path.mp4 [--job-id X] \\
         [--from-step select] [--to-step refine] [--force]
@@ -24,6 +29,7 @@ CLI:
 from __future__ import annotations
 
 import argparse
+import inspect
 import shutil
 import sys
 import uuid
@@ -56,6 +62,11 @@ _STEP_MODULES = {
 }
 
 OnStep = Callable[[str, int, int], None]
+OnProgress = Callable[[str, float], None]
+
+
+def _accepts_progress(step_run: Callable[..., None]) -> bool:
+    return "on_progress" in inspect.signature(step_run).parameters
 
 
 def run_pipeline(
@@ -65,6 +76,7 @@ def run_pipeline(
     to_step: str | None = None,
     force: bool = False,
     on_step: OnStep | None = None,
+    on_progress: OnProgress | None = None,
 ) -> None:
     start_idx = STEPS.index(from_step) if from_step else 0
     end_idx = STEPS.index(to_step) if to_step else len(STEPS) - 1
@@ -77,8 +89,12 @@ def run_pipeline(
     for index, step_name in enumerate(steps_to_run):
         if on_step is not None:
             on_step(step_name, index, total)
+        step_run = _STEP_MODULES[step_name].run
+        kwargs = {}
+        if on_progress is not None and _accepts_progress(step_run):
+            kwargs["on_progress"] = lambda fraction, step=step_name: on_progress(step, fraction)
         try:
-            _STEP_MODULES[step_name].run(job_dir, settings, force)
+            step_run(job_dir, settings, force, **kwargs)
         except NotImplementedError as exc:
             raise RuntimeError(f"pasul '{step_name}' nu e implementat încă") from exc
 

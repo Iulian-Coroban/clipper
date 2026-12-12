@@ -193,3 +193,41 @@ def test_main_prints_clear_error_and_exits_1_on_not_implemented(
 
     assert exc_info.value.code == 1
     assert "nu e implementat" in capsys.readouterr().err
+
+
+class ProgressStep(FakeStep):
+    """Pas care raportează progres, ca ingest."""
+
+    def run(self, job_dir, settings, force=False, on_progress=None) -> None:
+        super().run(job_dir, settings, force)
+        if on_progress is not None:
+            on_progress(0.5)
+            on_progress(1.0)
+
+
+def test_run_pipeline_forwards_progress_only_to_steps_that_accept_it(monkeypatch, tmp_path) -> None:
+    modules = _fake_modules()
+    modules["ingest"] = ProgressStep("ingest")
+    monkeypatch.setattr(run_module, "_STEP_MODULES", modules)
+    seen: list[tuple[str, float]] = []
+
+    run_module.run_pipeline(
+        tmp_path, Settings(), to_step="segment", on_progress=lambda s, f: seen.append((s, f))
+    )
+
+    assert seen == [("ingest", 0.5), ("ingest", 1.0)]
+    assert modules["transcribe"].calls == [(tmp_path, False)]  # pașii fără on_progress merg ca înainte
+
+
+def test_run_pipeline_without_on_progress_does_not_pass_it(monkeypatch, tmp_path) -> None:
+    modules = _fake_modules()
+    received: list[object] = []
+
+    class Spy(FakeStep):
+        def run(self, job_dir, settings, force=False, on_progress=None) -> None:
+            received.append(on_progress)
+
+    modules["ingest"] = Spy("ingest")
+    monkeypatch.setattr(run_module, "_STEP_MODULES", modules)
+    run_module.run_pipeline(tmp_path, Settings(), to_step="ingest")
+    assert received == [None]

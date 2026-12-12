@@ -18,17 +18,17 @@ def _use_tmp_db(tmp_path: Path, monkeypatch) -> None:
 
 
 def test_step_weights_sum_to_100() -> None:
-    assert sum(worker_module.STEP_WEIGHTS.values()) == 100
+    assert worker_module.PROGRESS_START + sum(worker_module.STEP_WEIGHTS.values()) == 100
 
 
 def test_progress_before_is_cumulative_and_monotonic() -> None:
     values = [worker_module._PROGRESS_BEFORE[s] for s in worker_module.STEPS]
     assert values == sorted(values)
-    assert values[0] == 0.0
-    # transcribe e pasul 2 -> progresul "înainte" de el include doar ingest (5%)
-    assert worker_module._PROGRESS_BEFORE["transcribe"] == 5.0
-    # render e ultimul -> progresul înainte de el e 100 - 30 (ponderea lui)
-    assert worker_module._PROGRESS_BEFORE["render"] == 70.0
+    # jobul preluat = 5%; ingest ocupă 5–7%
+    assert values[0] == 5.0
+    assert worker_module._PROGRESS_BEFORE["transcribe"] == 7.0
+    # render e ultimul -> progresul înainte de el e 100 - 8 (ponderea lui)
+    assert worker_module._PROGRESS_BEFORE["render"] == 92.0
 
 
 def test_process_job_success_marks_done_and_loads_clips(tmp_path, monkeypatch) -> None:
@@ -65,9 +65,13 @@ def test_process_job_success_marks_done_and_loads_clips(tmp_path, monkeypatch) -
     monkeypatch.setattr(
         worker_module,
         "run_pipeline",
-        lambda job_dir, settings, from_step=None, to_step=None, force=False, on_step=None: (
-            on_step("render", 7, 8) if on_step else None
-        ),
+        lambda job_dir,
+        settings,
+        from_step=None,
+        to_step=None,
+        force=False,
+        on_step=None,
+        on_progress=None: (on_step("render", 7, 8) if on_step else None),
     )
 
     worker_module.process_job("job1")
@@ -172,7 +176,7 @@ def test_process_job_transcript_mode_starts_from_segment(tmp_path, monkeypatch) 
     captured = {}
 
     def _fake_run_pipeline(
-        job_dir, settings, from_step=None, to_step=None, force=False, on_step=None
+        job_dir, settings, from_step=None, to_step=None, force=False, on_step=None, on_progress=None
     ):
         captured["from_step"] = from_step
 
@@ -211,3 +215,94 @@ def test_rerender_clip_calls_pipeline_with_reframe_to_render(tmp_path, monkeypat
     worker_module.rerender_clip("job1", "c1")
 
     assert captured == {"from_step": "reframe", "to_step": "render", "force": True}
+
+
+# --- progres în interiorul pașilor ---------------------------------------------
+
+
+def test_step_progress_maps_ingest_to_its_range() -> None:
+    assert worker_module.step_progress("ingest", 0.0) == 5.0
+    assert worker_module.step_progress("ingest", 0.5) == 6.0
+    assert worker_module.step_progress("ingest", 1.0) == 7.0
+    assert worker_module.step_progress("ingest", 1.7) == 7.0  # limitat la intervalul pasului
+
+
+def test_on_progress_writes_at_most_once_per_second(monkeypatch) -> None:
+    writes: list[float] = []
+    monkeypatch.setattr(
+        worker_module, "_update_job", lambda job_id, **fields: writes.append(fields["progress"])
+    )
+    now = [100.0]
+    cb = worker_module._on_progress("jobX", clock=lambda: now[0])
+
+    cb("ingest", 0.1)  # prima scriere trece mereu
+    for i in range(2, 10):  # 0.2 … 0.9 în aceeași secundă
+        now[0] += 0.1
+        cb("ingest", i / 10)
+    now[0] += 0.25  # a trecut 1,05 s de la prima scriere
+    cb("ingest", 0.95)
+    now[0] += 5
+    cb("ingest", 0.95)  # aceeași valoare: nu mai scriem
+
+    assert writes == [5.2, 6.9]
+
+
+def test_process_job_reports_ingest_progress_to_db(tmp_path, monkeypatch) -> None:
+    _use_tmp_db(tmp_path, monkeypatch)
+    settings = worker_module.get_settings()
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(worker_module, "get_settings", lambda: settings)
+    with db_module.get_session() as session:
+        session.add(Job(id="job4", filename="ep.mp4", mode="full"))
+        session.commit()
+
+    seen: list[float] = []
+
+    def _fake_run_pipeline(job_dir, settings, from_step=None, on_step=None, on_progress=None):
+        on_step("ingest", 0, 8)
+        on_progress("ingest", 0.5)
+        with db_module.get_session() as session:
+            seen.append(session.get(Job, "job4").progress)
+        raise RuntimeError("oprit după ingest")
+
+    monkeypatch.setattr(worker_module, "run_pipeline", _fake_run_pipeline)
+    worker_module.process_job("job4")
+
+    assert seen == [6.0]  # mijlocul lui ingest = mijlocul intervalului 5–7%
+
+
+# --- proxy pentru editor ------------------------------------------------------
+
+
+def test_proxy_enqueued_once_after_transcribe(monkeypatch) -> None:
+    monkeypatch.setattr(worker_module, "_update_job", lambda job_id, **f: None)
+    queued: list[str] = []
+    cb = worker_module._on_step("jobP", with_proxy=True, enqueue_proxy=queued.append)
+
+    cb("ingest", 0, 8)
+    cb("transcribe", 1, 8)
+    assert queued == []  # transcribe încă rulează
+    cb("segment", 2, 8)
+    cb("select", 3, 8)
+    assert queued == ["jobP"]
+
+
+def test_proxy_not_enqueued_for_transcript_jobs(monkeypatch) -> None:
+    monkeypatch.setattr(worker_module, "_update_job", lambda job_id, **f: None)
+    queued: list[str] = []
+    cb = worker_module._on_step("jobT", with_proxy=False, enqueue_proxy=queued.append)
+    for i, step in enumerate(["segment", "select", "refine"]):
+        cb(step, i, 3)
+    assert queued == []
+
+
+def test_generate_proxy_failure_does_not_raise(tmp_path, monkeypatch) -> None:
+    settings = worker_module.get_settings()
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(worker_module, "get_settings", lambda: settings)
+
+    def boom(job_dir, settings, force=False):
+        raise RuntimeError("ffmpeg a murit")
+
+    monkeypatch.setattr(worker_module.proxy, "run", boom)
+    worker_module.generate_proxy("jobX")  # doar loghează

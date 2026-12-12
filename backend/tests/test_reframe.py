@@ -11,7 +11,7 @@ import pytest
 from app.config import Settings
 from app.pipeline import reframe as rf
 from app.pipeline import render
-from app.schemas import Reframe, read_json
+from app.schemas import Meta, Reframe, read_json, write_json
 
 FIXTURE = Path(__file__).resolve().parents[2] / "eval" / "fixtures" / "fake_job"
 
@@ -146,10 +146,10 @@ def test_run_fake_job(tmp_path: Path, monkeypatch) -> None:
     assert c1.keyframes[0].t == 0.0
     assert c1.keyframes[-1].t <= 14.25
     gaps = [b.t - a.t for a, b in pairwise(c1.keyframes)]
-    assert max(gaps) == pytest.approx(0.96)  # pas 0,24 s la 25 fps → cel mai aproape de 1 s
+    assert max(gaps) == pytest.approx(1.0)  # ffmpeg fps=4 → pas exact 0,25 s
     # Centrul pătratului = 180 + 40*(clip.start + t); x = centru − 202.
-    # La viteză constantă, EMA rămâne în urmă cu v·dt·(1−α)/α (≈22 px aici).
-    lag = 40 * 0.24 * (1 - rf.EMA_ALPHA) / rf.EMA_ALPHA
+    # La viteză constantă, EMA rămâne în urmă cu v·dt·(1−α)/α (≈23 px aici).
+    lag = 40 * 0.25 * (1 - rf.EMA_ALPHA) / rf.EMA_ALPHA
     for k in c1.keyframes[3:-1]:
         expected = 180 + 40 * (0.25 + k.t) - 202 - lag
         assert k.x == pytest.approx(expected, abs=8)
@@ -235,3 +235,72 @@ def test_slow_head_motion_is_not_a_cut() -> None:
     centers = [900.0 - 30 * i for i in range(12)]  # se apleacă: 30 px / eșantion
     kfs = rf.keyframes_from_track(times, centers, crop_w=606, src_w=1920)
     assert not any(b.t - a.t < 0.1 for a, b in pairwise(kfs))  # fără perechi de tăietură
+
+
+# ---------------------------------------------------------------- sursă ne-H.264, citită cu ffmpeg
+
+
+def _has_encoder(name: str) -> bool:
+    out = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-encoders"], check=False, capture_output=True, text=True
+    )
+    return any(line.split()[1:2] == [name] for line in out.stdout.splitlines() if line.strip())
+
+
+def test_frames_cmd_seeks_before_input_and_scales() -> None:
+    cmd = rf.frames_cmd(Path("src.mp4"), 751.2, 38.4, 640, 360)
+    assert cmd.index("-ss") < cmd.index("-i")
+    assert cmd[cmd.index("-ss") + 1] == "751.200"
+    assert cmd[cmd.index("-t") + 1] == "38.400"
+    assert cmd[cmd.index("-vf") + 1] == "fps=4,scale=640:360"
+    assert cmd[-3:] == ["-pix_fmt", "bgr24", "pipe:1"]
+
+
+def test_analysis_size_keeps_aspect_and_even() -> None:
+    assert rf.analysis_size(3840, 2160) == (640, 360)
+    assert rf.analysis_size(1920, 1080) == (640, 360)
+    assert rf.analysis_size(1002, 1350) == (640, 862)
+    assert rf.analysis_size(320, 240) == (320, 240)  # nu mărim
+
+
+@needs_ffmpeg
+def test_iter_frames_bad_source_is_clear(tmp_path: Path) -> None:
+    bad = tmp_path / "x.mp4"
+    bad.write_bytes(b"nu e video")
+    with pytest.raises(rf.ReframeError, match="x.mp4"):
+        list(rf.iter_frames(bad, 0.0, 1.0, 64, 36))
+
+
+@needs_ffmpeg
+@pytest.mark.skipif(not _has_encoder("libsvtav1"), reason="ffmpeg fără libsvtav1")
+def test_reframe_reads_av1_source_and_scales_back(tmp_path: Path, monkeypatch) -> None:
+    """Sursă AV1 1920x1080 ca original.mp4 (cum o lasă ingest): pătratul e la x=1500..1660."""
+    job = tmp_path / "job"
+    shutil.copytree(FIXTURE, job)
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "lavfi", "-i", "color=c=black:size=1920x1080:rate=25:duration=24",
+            "-f", "lavfi", "-i", "color=c=white:size=160x160:rate=25:duration=24",
+            "-filter_complex", "[0:v][1:v]overlay=x=1500:y=300[v]",
+            "-map", "[v]", "-c:v", "libsvtav1", "-preset", "12", "-pix_fmt", "yuv420p",
+            str(job / "original.mp4"),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    write_json(
+        job / "meta.json",
+        Meta(
+            duration=24.0, width=1920, height=1080, fps=25.0, has_audio=False,
+            codec="av1", source_path="original.mp4",
+        ),
+    )
+    monkeypatch.setattr(rf, "make_detector", lambda w, h: BrightBoxDetector())
+
+    rf.run(job, Settings())
+
+    c1 = read_json(job / "reframe" / "c1.json", Reframe)
+    assert (c1.mode, c1.src_w, c1.src_h, c1.crop_w) == ("face", 1920, 1080, 606)
+    # centrul pătratului în sursă = 1580 → x = 1580 − 303; detectat la 640 px, scalat ×3.
+    assert {round(k.x) for k in c1.keyframes} <= set(range(1272, 1283))
