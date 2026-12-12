@@ -18,21 +18,32 @@ nu se aruncă: primesc timpi interpolați din vecinii lor din același segment.
 Modelele se încarcă pe rând și se eliberează după folosire (del + gc +
 torch.cuda.empty_cache), ca să încapă pe un GPU cu 4 GB VRAM.
 
+Progres: run() primește un callback opțional on_progress(fraction ∈ [0, 1]).
+Un ProgressTicker îl apelează la 2 s cu progresul „pe ceas” (scurs / estimat,
+din viteza din eta.py), plafonat la 95%. Dacă WhisperX acceptă
+progress_callback (verificat cu inspect), progresul real îl înlocuiește când
+e înainte: transcrierea ocupă 0–75%, alinierea 75–95%. După o transcriere
+reușită, viteza măsurată se salvează în data/stats.json pentru ETA.
+
 Dacă transcript.json există deja și force=False, pasul este sărit.
 """
 
 from __future__ import annotations
 
 import gc
+import importlib
+import inspect
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 from app.config import Settings
+from app.pipeline import eta
+from app.pipeline.progress import ProgressTicker
 from app.schemas import Transcript, Word, write_json
 
 log = logging.getLogger(__name__)
@@ -47,6 +58,13 @@ DEFAULT_SPEAKER = "SPK_0"
 
 # Folosit doar dacă WhisperX nu are un model de aliniere implicit pentru română.
 RO_ALIGN_MODEL_FALLBACK = "gigant/romanian-wav2vec2"
+
+# Cât din progresul pasului ocupă fiecare sub-pas raportat de WhisperX.
+TRANSCRIBE_SHARE = (0.0, 0.75)
+ALIGN_SHARE = (0.75, 0.95)
+PROGRESS_INTERVAL_S = 2.0  # cât de des raportează ProgressTicker
+
+OnProgress = Callable[[float], None]
 
 
 class TranscribeError(RuntimeError):
@@ -158,7 +176,49 @@ def build_transcript(aligned: dict, duration: float) -> Transcript:
     return Transcript(language=LANGUAGE, duration=round(duration, 3), words=out)
 
 
-def run(job_dir: Path, settings: Settings, force: bool = False) -> None:
+def accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
+    """True dacă semnătura lui `fn` are explicit parametrul `name` (nu doar **kwargs)."""
+    try:
+        return name in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _align_impl(whisperx: Any) -> Callable[..., Any]:
+    """Funcția reală de aliniere, pentru inspect.
+
+    whisperx.align e un wrapper leneș `(*args, **kwargs)` care importă
+    whisperx.alignment; semnătura lui nu spune ce acceptă. Dacă nu găsim
+    modulul real, inspectăm ce avem (în teste: whisperx-ul fals).
+    """
+    if isinstance(whisperx, ModuleType):
+        try:
+            return importlib.import_module(f"{whisperx.__name__}.alignment").align
+        except (ImportError, AttributeError):
+            pass
+    return whisperx.align
+
+
+def _progress_kwargs(
+    fn: Callable[..., Any], ticker: ProgressTicker, share: tuple[float, float]
+) -> dict[str, Any]:
+    """{"progress_callback": ...} dacă `fn` îl acceptă; WhisperX trimite procent 0–100."""
+    if not accepts_kwarg(fn, "progress_callback"):
+        return {}
+    lo, hi = share
+
+    def _cb(percent: float) -> None:
+        ticker.report_real(lo + (hi - lo) * min(max(percent, 0.0), 100.0) / 100.0)
+
+    return {"progress_callback": _cb}
+
+
+def run(
+    job_dir: Path,
+    settings: Settings,
+    force: bool = False,
+    on_progress: OnProgress | None = None,
+) -> None:
     audio_path = job_dir / AUDIO_NAME
     out_path = job_dir / TRANSCRIPT_NAME
 
@@ -177,36 +237,47 @@ def run(job_dir: Path, settings: Settings, force: bool = False) -> None:
         audio = whisperx.load_audio(str(audio_path))
     duration = len(audio) / SAMPLE_RATE
 
-    with _timed(f"load_model ({settings.whisper_model}, {settings.whisper_compute_type})"):
-        model = whisperx.load_model(
-            settings.whisper_model,
-            device,
-            compute_type=settings.whisper_compute_type,
-            language=LANGUAGE,
-        )
-    with _timed("transcriere"):
-        result = model.transcribe(audio, batch_size=BATCH_SIZE, language=LANGUAGE)
-    del model
-    _free_gpu()
+    estimated_s = duration / eta.transcribe_speed(settings)
+    with ProgressTicker(on_progress, estimated_s, interval=PROGRESS_INTERVAL_S) as ticker:
+        with _timed(f"load_model ({settings.whisper_model}, {settings.whisper_compute_type})"):
+            model = whisperx.load_model(
+                settings.whisper_model,
+                device,
+                compute_type=settings.whisper_compute_type,
+                language=LANGUAGE,
+            )
+        with _timed("transcriere"):
+            result = model.transcribe(
+                audio,
+                batch_size=BATCH_SIZE,
+                language=LANGUAGE,
+                **_progress_kwargs(model.transcribe, ticker, TRANSCRIBE_SHARE),
+            )
+        del model
+        _free_gpu()
 
-    with _timed("load_align_model"):
-        align_model, align_meta = load_align_model(whisperx, device)
-    with _timed("aliniere"):
-        aligned = whisperx.align(
-            result["segments"],
-            align_model,
-            align_meta,
-            audio,
-            device,
-            return_char_alignments=False,
-        )
-    del align_model
-    _free_gpu()
+        with _timed("load_align_model"):
+            align_model, align_meta = load_align_model(whisperx, device)
+        with _timed("aliniere"):
+            aligned = whisperx.align(
+                result["segments"],
+                align_model,
+                align_meta,
+                audio,
+                device,
+                return_char_alignments=False,
+                **_progress_kwargs(_align_impl(whisperx), ticker, ALIGN_SHARE),
+            )
+        del align_model
+        _free_gpu()
 
-    transcript = build_transcript(aligned, duration)
-    write_json(out_path, transcript)
+        transcript = build_transcript(aligned, duration)
+        write_json(out_path, transcript)
 
     elapsed = time.perf_counter() - t_total
+    # Doar după o transcriere reușită: o eroare de mai sus iese din funcție înainte.
+    if elapsed > 0:
+        eta.save_speed(settings.data_dir, device, duration / elapsed)
     log.info(
         "transcribe: %d cuvinte, audio %.1fs, total %.1fs (%.2fx realtime)",
         len(transcript.words),

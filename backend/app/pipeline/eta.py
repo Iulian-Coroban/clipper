@@ -96,6 +96,7 @@ def save_speed(data_dir: str | Path, device: str, speed: float) -> None:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 json.dump(stats, fh, indent=2, ensure_ascii=False)
+            os.chmod(tmp, 0o644)  # mkstemp creează 0600
             os.replace(tmp, path)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)

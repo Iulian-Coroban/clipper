@@ -6,6 +6,7 @@ Nu se încarcă niciun model real și nu se descarcă nimic.
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -77,8 +78,14 @@ ALIGNED = {
 
 
 @pytest.fixture
-def settings() -> Settings:
-    return Settings(whisper_model="large-v3", whisper_device="cuda", whisper_compute_type="float16")
+def settings(tmp_path: Path) -> Settings:
+    # data_dir în tmp: transcribe scrie stats.json acolo (viteza măsurată, pentru ETA).
+    return Settings(
+        whisper_model="large-v3",
+        whisper_device="cuda",
+        whisper_compute_type="float16",
+        data_dir=str(tmp_path / "data"),
+    )
 
 
 @pytest.fixture
@@ -254,3 +261,116 @@ def test_free_gpu_without_cuda_does_not_fail(monkeypatch) -> None:
     fake_torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False, empty_cache=None))
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
     transcribe._free_gpu()
+
+
+# --- progres și viteza pentru ETA --------------------------------------------
+
+
+class ProgressWhisperX(FakeWhisperX):
+    """Ca FakeWhisperX, dar cu progress_callback explicit în semnături (ca whisperx 3.8)."""
+
+    def __init__(self, *a, step_s: float = 0.03, fail_align: bool = False, **kw):
+        super().__init__(*a, **kw)
+        self.step_s = step_s
+        self.fail_align = fail_align
+
+    def load_model(self, *args, **kwargs):
+        self.calls.append(("load_model", args, kwargs))
+        fake = self
+
+        class Model:
+            def transcribe(self, audio, batch_size=None, language=None, progress_callback=None):
+                fake.calls.append(("transcribe", (audio,), {"progress_callback": progress_callback}))
+                for pct in (25, 50, 100):
+                    time.sleep(fake.step_s)
+                    if progress_callback:
+                        progress_callback(pct)
+                return {"segments": [{"start": 0.0, "end": 1.0, "text": "x"}], "language": "ro"}
+
+        return Model()
+
+    def align(
+        self, segments, model, meta, audio, device,
+        return_char_alignments=False, progress_callback=None,
+    ):
+        self.calls.append(("align", (), {"progress_callback": progress_callback}))
+        if self.fail_align:
+            raise RuntimeError("CUDA out of memory")
+        for pct in (50, 100):
+            time.sleep(self.step_s)
+            if progress_callback:
+                progress_callback(pct)
+        return self.aligned
+
+
+@pytest.fixture
+def pfake(monkeypatch) -> ProgressWhisperX:
+    fw = ProgressWhisperX(ALIGNED, audio_seconds=600.0)  # 10 min: progresul pe ceas e neglijabil
+    monkeypatch.setattr(transcribe, "_import_whisperx", lambda: fw)
+    monkeypatch.setattr(transcribe, "_free_gpu", lambda: None)
+    monkeypatch.setattr(transcribe, "PROGRESS_INTERVAL_S", 0.01)
+    return fw
+
+
+def test_progress_callback_not_passed_when_signature_lacks_it(
+    job_dir: Path, settings: Settings, fake: FakeWhisperX
+) -> None:
+    # FakeWhisperX are doar *args/**kwargs: nu știm că acceptă progress_callback.
+    transcribe.run(job_dir, settings, on_progress=lambda f: None)
+    assert "progress_callback" not in fake.call("transcribe")[1]
+    assert "progress_callback" not in fake.call("align")[1]
+
+
+def test_progress_advances_during_transcription_and_stays_below_95(
+    job_dir: Path, settings: Settings, pfake: ProgressWhisperX
+) -> None:
+    seen: list[float] = []
+    transcribe.run(job_dir, settings, on_progress=seen.append)
+
+    assert pfake.call("transcribe")[1]["progress_callback"] is not None
+    assert pfake.call("align")[1]["progress_callback"] is not None
+    assert seen == sorted(seen)  # monoton
+    assert max(seen) <= 0.95
+    # Progresul real a trecut prin transcriere (≤75%) și apoi prin aliniere (75–95%).
+    assert any(0.15 <= f <= 0.75 for f in seen)
+    assert any(0.75 < f <= 0.95 for f in seen)
+
+
+def test_success_saves_measured_speed(
+    job_dir: Path, settings: Settings, pfake: ProgressWhisperX
+) -> None:
+    from app.pipeline import eta
+
+    transcribe.run(job_dir, settings)
+
+    speed = eta.load_speed(settings.data_dir, "cuda")
+    assert speed is not None and speed > 0
+    assert (Path(settings.data_dir) / "stats.json").exists()
+
+
+def test_failure_saves_nothing_and_stops_ticker(
+    job_dir: Path, settings: Settings, monkeypatch
+) -> None:
+    import threading
+
+    fw = ProgressWhisperX(ALIGNED, audio_seconds=600.0, fail_align=True)
+    monkeypatch.setattr(transcribe, "_import_whisperx", lambda: fw)
+    monkeypatch.setattr(transcribe, "_free_gpu", lambda: None)
+    monkeypatch.setattr(transcribe, "PROGRESS_INTERVAL_S", 0.01)
+
+    with pytest.raises(RuntimeError, match="out of memory"):
+        transcribe.run(job_dir, settings, on_progress=lambda f: None)
+
+    assert not (Path(settings.data_dir) / "stats.json").exists()
+    assert not (job_dir / "transcript.json").exists()
+    assert not any(t.name == "progress-ticker" for t in threading.enumerate())
+
+
+def test_accepts_kwarg() -> None:
+    def explicit(a, progress_callback=None): ...
+
+    def only_kwargs(*a, **kw): ...
+
+    assert transcribe.accepts_kwarg(explicit, "progress_callback")
+    assert not transcribe.accepts_kwarg(only_kwargs, "progress_callback")
+    assert not transcribe.accepts_kwarg(print, "progress_callback")
