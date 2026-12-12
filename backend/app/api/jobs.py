@@ -23,6 +23,7 @@ from app.db import get_session
 from app.models import Clip as ClipModel
 from app.models import Job
 from app.queue import get_queue
+from app.worker import mark_stale_jobs_failed
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
@@ -86,8 +87,19 @@ async def list_jobs(limit: int = 10) -> dict:
     limit = max(1, min(limit, 50))
     settings = get_settings()
 
+    # Joburile "queued"/"running" fără nicio actualizare de peste o oră (worker
+    # omorât/repornit în timpul lor) devin "failed" -- verificat la fiecare
+    # cerere a listei, nu doar la pornirea worker-ului, ca să se autocorecteze
+    # chiar dacă worker-ul nu repornește curând.
+    mark_stale_jobs_failed()
+
     with get_session() as session:
-        jobs = session.exec(sql_select(Job).order_by(Job.created_at.desc()).limit(limit)).all()
+        jobs = session.exec(
+            sql_select(Job)
+            .where(Job.status != "failed")
+            .order_by(Job.created_at.desc())
+            .limit(limit)
+        ).all()
 
         result = []
         for job in jobs:

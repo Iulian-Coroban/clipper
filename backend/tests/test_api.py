@@ -1,5 +1,5 @@
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -447,3 +447,83 @@ def test_list_jobs_fields(api) -> None:
     assert job["step"] == "transcribe"
     assert job["progress"] == 40.0
     assert "created_at" in job
+
+
+def test_init_db_migrates_old_database_without_updated_at_column(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """O bază creată înainte de updated_at: migrarea adaugă coloana, backfill din created_at."""
+    from sqlalchemy import inspect, text
+
+    db_path = tmp_path / "old2.db"
+    engine = create_engine(f"sqlite:///{db_path}")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE job (id VARCHAR PRIMARY KEY, filename VARCHAR, status VARCHAR NOT NULL,"
+                " step VARCHAR, progress FLOAT NOT NULL, eta_seconds REAL, error VARCHAR,"
+                " created_at DATETIME NOT NULL, mode VARCHAR NOT NULL)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO job VALUES ('vechi', 'ep.mp4', 'running', NULL, 10.0, NULL, NULL,"
+                " '2026-12-01 10:00:00', 'full')"
+            )
+        )
+    monkeypatch.setattr(db_module, "DB_PATH", db_path)
+    monkeypatch.setattr(db_module, "engine", engine)
+
+    db_module.init_db()
+    db_module.init_db()  # a doua oară nu încearcă să adauge coloana din nou
+
+    assert "updated_at" in {c["name"] for c in inspect(engine).get_columns("job")}
+    with db_module.get_session() as session:
+        job = session.get(Job, "vechi")
+        assert job.updated_at is not None
+        assert (
+            job.updated_at.year == 2026 and job.updated_at.month == 12 and job.updated_at.day == 1
+        )
+
+
+def test_list_jobs_excludes_failed_jobs(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "ok", status="done")
+    _add_job(settings, "bad", status="failed", error="ceva a picat")
+
+    ids = [j["id"] for j in client.get("/api/jobs").json()["jobs"]]
+    assert ids == ["ok"]
+
+
+def test_list_jobs_marks_and_excludes_stale_running_job(api) -> None:
+    client, settings, _ = api
+    stale_time = datetime.now(UTC) - timedelta(hours=2)
+    _add_job(settings, "stuck", status="running", updated_at=stale_time)
+
+    ids = [j["id"] for j in client.get("/api/jobs").json()["jobs"]]
+    assert ids == []  # marcat failed chiar în timpul cererii -> exclus
+
+    with db_module.get_session() as session:
+        job = session.get(Job, "stuck")
+        assert job.status == "failed"
+        from app.worker import STALE_RUNNING_ERROR
+
+        assert job.error == STALE_RUNNING_ERROR
+
+
+def test_list_jobs_keeps_recently_updated_running_job(api) -> None:
+    client, settings, _ = api
+    recent = datetime.now(UTC) - timedelta(minutes=10)
+    _add_job(settings, "active", status="running", updated_at=recent)
+
+    ids = [j["id"] for j in client.get("/api/jobs").json()["jobs"]]
+    assert ids == ["active"]
+
+
+def test_list_jobs_keeps_stale_done_job(api) -> None:
+    client, settings, _ = api
+    old = datetime.now(UTC) - timedelta(hours=10)
+    _add_job(settings, "finished", status="done", updated_at=old)
+
+    ids = [j["id"] for j in client.get("/api/jobs").json()["jobs"]]
+    assert ids == ["finished"]

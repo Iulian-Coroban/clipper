@@ -21,10 +21,12 @@ from __future__ import annotations
 import json
 import logging
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from redis import Redis
 from rq import Worker
+from sqlmodel import select as sql_select
 
 from app.config import get_settings
 from app.db import get_session
@@ -66,6 +68,7 @@ def _update_job(job_id: str, **fields: object) -> None:
             return
         for key, value in fields.items():
             setattr(job, key, value)
+        job.updated_at = datetime.now(UTC)
         session.add(job)
         session.commit()
 
@@ -157,6 +160,7 @@ def process_job(job_id: str) -> None:
             return
         job.status = "running"
         job.error = None
+        job.updated_at = datetime.now(UTC)
         session.add(job)
         session.commit()
         mode = job.mode
@@ -200,6 +204,38 @@ def rerender_clip(job_id: str, clip_id: str) -> None:
         logger.exception("rerender_clip(%s, %s) a eșuat", job_id, clip_id)
         _update_job(job_id, error=str(exc))
         raise
+
+
+STALE_RUNNING_AFTER_S = 3600  # peste atât fără nicio actualizare = abandonat
+STALE_RUNNING_ERROR = "întrerupt (worker repornit)"
+
+
+def mark_stale_jobs_failed(threshold_s: float = STALE_RUNNING_AFTER_S) -> int:
+    """Marchează ca "failed" joburile "queued"/"running" fără nicio actualizare
+    de peste `threshold_s` secunde (worker omorât/repornit în timpul lor, sau
+    niciodată preluate din coadă). Apelată la fiecare GET /api/jobs (listă),
+    nu doar la pornirea worker-ului -- se auto-corectează chiar dacă worker-ul
+    nu repornește curând. Întoarce câte joburi au fost marcate.
+    """
+    cutoff = datetime.now(UTC) - timedelta(seconds=threshold_s)
+    marked = 0
+    with get_session() as session:
+        candidates = session.exec(
+            sql_select(Job).where(Job.status.in_(("queued", "running")))
+        ).all()
+        for job in candidates:
+            updated_at = job.updated_at
+            if updated_at is not None and updated_at.tzinfo is None:
+                updated_at = updated_at.replace(tzinfo=UTC)
+            if updated_at is None or updated_at < cutoff:
+                job.status = "failed"
+                job.error = STALE_RUNNING_ERROR
+                job.updated_at = datetime.now(UTC)
+                session.add(job)
+                marked += 1
+        if marked:
+            session.commit()
+    return marked
 
 
 def _load_clips_into_db(job_dir: Path, job_id: str) -> None:

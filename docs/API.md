@@ -110,6 +110,16 @@ job (nu neapărat toate randate încă). `thumb_url` e cel al primului clip
 din DB (în ordinea în care au fost scrise de `refine`), `null` dacă jobul
 n-are încă niciun clip sau primul clip n-are încă `out/{id}.jpg` pe disc.
 
+**Ce NU apare în listă:**
+- joburile `failed` (rămân accesibile direct, prin `GET /api/jobs/{id}`);
+- joburile `queued`/`running` fără nicio actualizare de peste o oră — la
+  fiecare cerere a acestui endpoint, `app.worker.mark_stale_jobs_failed()`
+  le marchează `failed` (eroare `"întrerupt (worker repornit)"`) înainte de
+  a construi lista, ca un worker omorât/repornit în mijlocul unui job să nu
+  lase un rând "running" etern în listă. Verificarea se face la fiecare
+  cerere, nu doar la pornirea worker-ului, ca să se autocorecteze chiar
+  dacă worker-ul nu repornește curând.
+
 ### `GET /api/jobs/{id}`
 
 ```bash

@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -381,3 +382,74 @@ def test_failed_sets_eta_none(tmp_path, monkeypatch) -> None:
 
     job = _job_with_pipeline(tmp_path, monkeypatch, "jobF", boom)
     assert (job.status, job.eta_seconds) == ("failed", None)
+
+
+# --- mark_stale_jobs_failed ---------------------------------------------------
+
+
+def test_mark_stale_jobs_failed_marks_old_running_job(tmp_path, monkeypatch) -> None:
+    _use_tmp_db(tmp_path, monkeypatch)
+    old = datetime.now(UTC) - timedelta(hours=2)
+    with db_module.get_session() as session:
+        session.add(Job(id="stale", status="running", updated_at=old))
+        session.commit()
+
+    marked = worker_module.mark_stale_jobs_failed()
+
+    assert marked == 1
+    with db_module.get_session() as session:
+        job = session.get(Job, "stale")
+        assert job.status == "failed"
+        assert job.error == worker_module.STALE_RUNNING_ERROR
+
+
+def test_mark_stale_jobs_failed_marks_old_queued_job(tmp_path, monkeypatch) -> None:
+    _use_tmp_db(tmp_path, monkeypatch)
+    old = datetime.now(UTC) - timedelta(hours=2)
+    with db_module.get_session() as session:
+        session.add(Job(id="stale", status="queued", updated_at=old))
+        session.commit()
+
+    worker_module.mark_stale_jobs_failed()
+
+    with db_module.get_session() as session:
+        assert session.get(Job, "stale").status == "failed"
+
+
+def test_mark_stale_jobs_failed_leaves_recent_running_job_alone(tmp_path, monkeypatch) -> None:
+    _use_tmp_db(tmp_path, monkeypatch)
+    recent = datetime.now(UTC) - timedelta(minutes=5)
+    with db_module.get_session() as session:
+        session.add(Job(id="fresh", status="running", updated_at=recent))
+        session.commit()
+
+    marked = worker_module.mark_stale_jobs_failed()
+
+    assert marked == 0
+    with db_module.get_session() as session:
+        assert session.get(Job, "fresh").status == "running"
+
+
+def test_mark_stale_jobs_failed_leaves_done_job_alone(tmp_path, monkeypatch) -> None:
+    _use_tmp_db(tmp_path, monkeypatch)
+    old = datetime.now(UTC) - timedelta(hours=5)
+    with db_module.get_session() as session:
+        session.add(Job(id="done1", status="done", updated_at=old))
+        session.commit()
+
+    worker_module.mark_stale_jobs_failed()
+
+    with db_module.get_session() as session:
+        assert session.get(Job, "done1").status == "done"
+
+
+def test_mark_stale_jobs_failed_respects_custom_threshold(tmp_path, monkeypatch) -> None:
+    _use_tmp_db(tmp_path, monkeypatch)
+    ten_minutes_ago = datetime.now(UTC) - timedelta(minutes=10)
+    with db_module.get_session() as session:
+        session.add(Job(id="j", status="running", updated_at=ten_minutes_ago))
+        session.commit()
+
+    marked = worker_module.mark_stale_jobs_failed(threshold_s=300)  # 5 minute
+
+    assert marked == 1
