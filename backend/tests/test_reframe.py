@@ -160,10 +160,14 @@ def _synthetic_job(tmp_path: Path) -> Path:
 
 @needs_ffmpeg
 def test_run_fake_job(tmp_path: Path, monkeypatch) -> None:
+    # Testează lag-ul EMA exact al algoritmului vechi -- explicit reframe_stable=False
+    # (implicitul True ar folosi track_stable, care nu urmărește lin o mișcare continuă
+    # ca asta, ci o ignoră sub zona moartă/o confirmă ca mutare -- alt comportament,
+    # testat separat în test_track_stable_*).
     job = _synthetic_job(tmp_path)
     monkeypatch.setattr(rf, "make_detector", lambda w, h: BrightBoxDetector())
 
-    rf.run(job, Settings())
+    rf.run(job, Settings(reframe_stable=False))
 
     c1 = read_json(job / "reframe" / "c1.json", Reframe)  # 0.25–14.5: pătratul e vizibil
     assert c1.mode == "face"
@@ -363,3 +367,96 @@ def test_reframe_reads_av1_source_and_scales_back(tmp_path: Path, monkeypatch) -
     assert (c1.mode, c1.src_w, c1.src_h, c1.crop_w) == ("face", 1920, 1080, 606)
     # centrul pătratului în sursă = 1580 → x = 1580 − 303; detectat la 640 px, scalat ×3.
     assert {round(k.x) for k in c1.keyframes} <= set(range(1272, 1283))
+
+
+# ---------------------------------------------------------------- track_stable (REFRAME_STABLE)
+
+
+CROP_W = 1214.0  # ca la jobul de diagnostic (sursă 4K): dead_zone ~36px, cut_jump ~182px
+
+
+def test_track_stable_jittery_face_produces_no_moves() -> None:
+    # Fața tremură ±20px în jurul lui 1000 -- sub zona moartă (~36px la acest crop_w).
+    jitter = [1000.0, 1015.0, 985.0, 1020.0, 990.0, 1010.0, 980.0, 1005.0, 995.0, 1000.0]
+    samples = [[F(x)] for x in jitter]
+    centers = rf.track_stable(samples, src_h=1080, crop_w=CROP_W)
+    assert len(set(centers)) == 1  # nicio mutare acceptată
+
+
+def test_track_stable_clear_sustained_move_produces_single_move() -> None:
+    # 1000 stabil, apoi o mutare clară la 1100 (peste zona moartă, sub pragul de tăietură)
+    # care persistă -- trebuie confirmată o singură dată, nu de mai multe ori.
+    before = [1000.0] * 6
+    after = [1100.0] * 10
+    samples = [[F(x)] for x in before + after]
+    centers = rf.track_stable(samples, src_h=1080, crop_w=CROP_W)
+    assert set(centers) == {1000.0, 1100.0}
+    # o singură tranziție 1000 -> 1100 în tot semnalul
+    transitions = [b for a, b in pairwise(centers) if a != b]
+    assert transitions == [1100.0]
+
+
+def test_track_stable_brief_wrong_face_blip_does_not_stick() -> None:
+    # Diagnosticul din PR: fața corectă lipsește 1-2 cadre, se vede doar fața greșită
+    # (deplasare sub pragul de tăietură, dar peste zona moartă) -- apoi fața corectă
+    # revine. Nu trebuie să rămână blocat pe fața greșită mai mult de o clipă.
+    correct = 1000.0
+    wrong = 1120.0  # 120px -- peste zona moartă (~36px), sub pragul de tăietură (~182px)
+    samples = (
+        [[F(correct)]] * 6
+        + [[F(wrong)]] * 2  # blip scurt, sub durata minimă de confirmare (0,9s ~= 4 cadre)
+        + [[F(correct)]] * 10
+    )
+    centers = rf.track_stable(samples, src_h=1080, crop_w=CROP_W)
+    # fața corectă rămâne ținta pe tot parcursul -- blip-ul nu a fost confirmat
+    assert centers[-1] == correct
+    assert centers.count(wrong) == 0
+
+
+def test_track_stable_camera_cut_jumps_immediately() -> None:
+    before = [1000.0] * 6
+    after = [1600.0] * 6  # 600px -- clar peste pragul de tăietură (~182px la acest crop_w)
+    samples = [[F(x)] for x in before + after]
+    centers = rf.track_stable(samples, src_h=1080, crop_w=CROP_W)
+    assert centers[5] == 1000.0
+    assert centers[6] == 1600.0  # sare imediat, fără să aștepte confirmarea
+
+
+def test_track_stable_holds_after_confirmed_move_before_accepting_next() -> None:
+    # După o mutare confirmată, o a doua mutare (tot sub pragul de tăietură) nu se
+    # acceptă decât după STABLE_MIN_HOLD_S -- altfel am înlocui o blocare cu alta.
+    first = [1000.0] * 6
+    second = [1100.0] * 10  # confirmată (persistă destul)
+    third = [1200.0] * 2  # prea devreme după a doua mutare -- nu trebuie confirmată încă
+    samples = [[F(x)] for x in first + second + third]
+    centers = rf.track_stable(samples, src_h=1080, crop_w=CROP_W)
+    assert centers[-1] == 1100.0  # a treia mutare n-a apucat să fie confirmată
+
+
+def test_track_stable_no_faces_holds_current_position() -> None:
+    samples = [[F(1000.0)], [F(1000.0)], [], [], [F(1000.0)]]
+    centers = rf.track_stable(samples, src_h=1080, crop_w=CROP_W)
+    assert centers == [1000.0, 1000.0, 1000.0, 1000.0, 1000.0]
+
+
+def test_reframe_clip_stable_flag_selects_tracking_function(monkeypatch, tmp_path: Path) -> None:
+    from app.schemas import Clip
+
+    calls = []
+    monkeypatch.setattr(
+        rf, "sample_frames", lambda *a, **k: ([0.0, 0.25], [[F(1000.0)], [F(1000.0)]])
+    )
+    monkeypatch.setattr(rf, "track", lambda *a, **k: calls.append("track") or [1000.0, 1000.0])
+    monkeypatch.setattr(
+        rf, "track_stable", lambda *a, **k: calls.append("track_stable") or [1000.0, 1000.0]
+    )
+
+    clip = Clip(
+        id="c1", start=0.0, end=0.5, segments=["S1"], hook="h", caption="c",
+        hashtags=[], reason="r", score=0.8,
+    )
+
+    rf.reframe_clip(tmp_path / "src.mp4", clip, detector=None, src_w=1920, src_h=1080, stable=True)
+    rf.reframe_clip(tmp_path / "src.mp4", clip, detector=None, src_w=1920, src_h=1080, stable=False)
+
+    assert calls == ["track_stable", "track"]

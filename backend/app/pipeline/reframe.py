@@ -21,8 +21,13 @@ cadrul 16:9, ca să urmărească fața principală:
   3. se ignoră fețele mici (< 12% din înălțime) și cele din partea de jos a
      cadrului — la Poligraf, overlay-ul cu fața invitatului din colțul
      stânga-jos e detectat în aproape fiecare cadru;
-  4. din ce rămâne se alege fața cea mai mare; dacă mai multe au mărimi
-     apropiate (cadru larg), o păstrăm pe cea urmărită deja, ca să nu sară;
+  4. din ce rămâne se alege fața urmărită — cu settings.reframe_stable=True
+     (implicit), track_stable() nu schimbă ținta decât la o tăietură de
+     cameră sau după o poziție confirmată pe mai multe eșantioane la rând
+     (vezi constantele STABLE_* și diagnosticul de mai jos, în fișier);
+     cu False, algoritmul vechi — pick_face() alege fața cea mai mare, iar
+     între fețe de mărime apropiată (cadru larg) pe cea mai aproape de cea
+     urmărită anterior;
   5. x = centru − crop_w/2, limitat la [0, src_w − crop_w];
   6. netezire: mediană + EMA, separat pe fiecare „plan” (un salt mai mare de
      15% din crop_w între două eșantioane e o tăietură de cameră: acolo
@@ -77,6 +82,31 @@ KEYFRAME_INTERVAL_S = 1.0
 # iar mișcarea reală a capului e ~30 px între eșantioane.
 CUT_JUMP_FRAC = 0.15  # din crop_w (~90 px la 1080p)
 CUT_EPS_S = 0.01  # la o tăietură: keyframe cu poziția veche chiar înainte de cea nouă
+
+# --- REFRAME_STABLE: track_stable (vezi mai jos) -----------------------------
+#
+# Diagnostic (job 36071bea6fb5, cele 6 clipuri, vezi data/debug/reframe_before.png):
+# încadrarea nu tremura fin — sărea susținut între cele două fețe (Selly/invitat)
+# pentru 1-4 secunde, apoi revenea aproape exact la poziția inițială. Nu erau
+# tăieturi de cameră (acelea ar rămâne pe noul plan, nu s-ar întoarce). Cauza:
+# pick_face() alege fața cea mai apropiată de prev_cx; dacă fața urmărită
+# lipsește o singură dată (ocluzie, clipire, unghi), prev_cx sare pe cealaltă
+# față — iar din acel punct, ea e "cea mai apropiată de prev_cx" și rămâne
+# ținta, uneori mai multe secunde, până revine ambiguitatea invers. Mediana pe
+# 5 eșantioane (~1,25 s) nu ajută, fiindcă blocarea durează mai mult decât
+# fereastra ei.
+#
+# track_stable() rezolvă asta unificând toate cele trei variante posibile
+# într-o singură trecere: zonă moartă (o poziție nouă sub STABLE_DEAD_ZONE_FRAC
+# nu contează deloc), histerezis + durată minimă (o poziție candidată devine
+# ținta nouă doar după ce a fost cea mai apropiată STABLE_MIN_CONFIRM_S la
+# rând — un singur cadru greșit nu mai deturnează nimic) și lipire de ținta
+# urmărită (după o mutare, stă pe loc cel puțin STABLE_MIN_HOLD_S). Tăieturile
+# de cameră tot sar imediat — folosesc același CUT_JUMP_FRAC de mai sus, nu o
+# constantă nouă, ca pragul "ăsta e cu siguranță alt plan" să rămână unic.
+STABLE_DEAD_ZONE_FRAC = 0.03  # din crop_w (~36 px la 1214 px) — sub atât, zgomot, nu mișcare
+STABLE_MIN_CONFIRM_S = 0.9  # cât trebuie să fie stabilă o poziție candidată ca s-o acceptăm
+STABLE_MIN_HOLD_S = 1.5  # cât stă pe loc încadrarea după o mutare confirmată
 
 
 class ReframeError(RuntimeError):
@@ -151,6 +181,70 @@ def track(samples: list[list[Face]], src_h: int) -> list[float | None]:
         if face is not None:
             prev = face.cx
         centers.append(None if face is None else face.cx)
+    return centers
+
+
+def track_stable(
+    samples: list[list[Face]], src_h: int, crop_w: float, fps: float = SAMPLE_FPS
+) -> list[float | None]:
+    """Ca track(), dar ținta nu se schimbă decât la o tăietură de cameră reală
+    sau după o poziție candidată confirmată pe mai multe eșantioane la rând —
+    vezi diagnosticul de mai sus (STABLE_*). None = nicio față în eșantion
+    (ținta rămâne unde era, ca în track()/_fill_gaps — nu se pierde).
+    """
+    cut_jump = CUT_JUMP_FRAC * crop_w
+    dead_zone = STABLE_DEAD_ZONE_FRAC * crop_w
+    confirm_n = max(1, round(STABLE_MIN_CONFIRM_S * fps))
+    hold_n = max(1, round(STABLE_MIN_HOLD_S * fps))
+
+    centers: list[float | None] = []
+    current: float | None = None
+    candidate: float | None = None
+    candidate_run = 0
+    since_move = hold_n  # la început nu există o mutare recentă de respectat
+
+    for faces in samples:
+        filtered = filter_faces(faces, src_h)
+        since_move += 1
+
+        if not filtered:
+            centers.append(current)
+            candidate, candidate_run = None, 0
+            continue
+
+        if current is None:
+            current = max(filtered, key=lambda f: f.w).cx
+            since_move = hold_n
+            centers.append(current)
+            continue
+
+        nearest = min(filtered, key=lambda f: abs(f.cx - current))
+        delta = abs(nearest.cx - current)
+
+        if delta > cut_jump:
+            current = nearest.cx  # tăietură de cameră: sare imediat, fără confirmare
+            candidate, candidate_run = None, 0
+            since_move = 0
+            centers.append(current)
+            continue
+
+        if delta <= dead_zone or since_move < hold_n:
+            candidate, candidate_run = None, 0
+            centers.append(current)
+            continue
+
+        if candidate is not None and abs(nearest.cx - candidate) <= dead_zone:
+            candidate_run += 1
+        else:
+            candidate, candidate_run = nearest.cx, 1
+
+        if candidate_run >= confirm_n:
+            current = candidate
+            candidate, candidate_run = None, 0
+            since_move = 0
+
+        centers.append(current)
+
     return centers
 
 
@@ -304,10 +398,17 @@ def crop_width(src_w: int, src_h: int) -> int:
     return min(max(2, int(src_h * 9 / 16) // 2 * 2), src_w)
 
 
-def reframe_clip(source: Path, clip: Clip, detector: Detector, src_w: int, src_h: int) -> Reframe:
+def reframe_clip(
+    source: Path,
+    clip: Clip,
+    detector: Detector,
+    src_w: int,
+    src_h: int,
+    stable: bool = True,
+) -> Reframe:
     crop_w = crop_width(src_w, src_h)
     times, samples = sample_frames(source, clip.start, clip.end, detector, src_w, src_h)
-    centers = track(samples, src_h)
+    centers = track_stable(samples, src_h, crop_w) if stable else track(samples, src_h)
     found = sum(c is not None for c in centers)
     ratio = found / len(centers) if centers else 0.0
 
@@ -358,7 +459,9 @@ def run(job_dir: Path, settings: Settings, force: bool = False) -> None:
     detector = make_detector(*analysis_size(src_w, src_h))
     out_dir.mkdir(parents=True, exist_ok=True)
     for clip in pending:
-        reframe = reframe_clip(source, clip, detector, src_w, src_h)
+        reframe = reframe_clip(
+            source, clip, detector, src_w, src_h, stable=settings.reframe_stable
+        )
         # Scriere atomică: un .json parțial nu trebuie să păcălească cache-ul.
         path = out_dir / f"{clip.id}.json"
         tmp = path.with_name(path.stem + ".tmp.json")

@@ -36,6 +36,12 @@ class Settings(BaseSettings):
     max_clips: int = 8
     min_clip_s: int = 15
     max_clip_s: int = 60
+    # Urmărirea feței nu mai schimbă ținta decât la o tăietură de cameră reală
+    # sau după o mutare confirmată pe mai multe cadre (vezi reframe.py,
+    # track_stable). False = algoritmul vechi, neschimbat (pick_face/track),
+    # ca să putem reveni dintr-o setare dacă varianta nouă arată mai rău pe
+    # vreun episod.
+    reframe_stable: bool = True
 
 
 def get_settings() -> Settings:
