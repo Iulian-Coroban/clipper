@@ -59,6 +59,7 @@ const MIN_SUBTITLE_DURATION = 0.2;
 
 export default function ClipEditor({ clip, onClose, onSave }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const lastUiUpdateRef = useRef(0);
   const timelineRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
 
@@ -135,7 +136,12 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
     event.preventDefault();
     event.stopPropagation();
 
-    timelineRef.current?.setPointerCapture(event.pointerId);
+    const target = event.currentTarget as HTMLElement;
+
+    if (target.setPointerCapture) {
+      target.setPointerCapture(event.pointerId);
+    }
+
     setDragMode(mode);
   }
 
@@ -354,20 +360,27 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
   }
 
   function handleVideoTimeUpdate() {
-    const video = videoRef.current;
+  const video = videoRef.current;
 
-    if (!video) return;
+  if (!video) return;
 
-    if (video.currentTime >= edited.end) {
-      video.pause();
-      video.currentTime = edited.start;
-      setPlaying(false);
-      setCurrentTime(edited.start);
-      return;
-    }
-
-    setCurrentTime(video.currentTime);
+  if (video.currentTime >= edited.end) {
+    video.pause();
+    video.currentTime = edited.start;
+    setPlaying(false);
+    setCurrentTime(edited.start);
+    lastUiUpdateRef.current = 0;
+    return;
   }
+
+  // Avoid re-rendering the entire editor for tiny time changes.
+  const now = video.currentTime;
+
+  if (Math.abs(now - lastUiUpdateRef.current) >= 0.15) {
+    lastUiUpdateRef.current = now;
+    setCurrentTime(now);
+  }
+}
 
   function handleVideoLoaded() {
     const video = videoRef.current;
@@ -424,16 +437,18 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                 ref={previewRef}
                 className="relative h-[min(72vh,760px)] aspect-[9/16] shrink-0 overflow-hidden rounded-xl bg-black"
               >
-                <video
-                  ref={videoRef}
-                  src="/a.mp4"
-                  playsInline
-                  onLoadedMetadata={handleVideoLoaded}
-                  onTimeUpdate={handleVideoTimeUpdate}
-                  onPlay={() => setPlaying(true)}
-                  onPause={() => setPlaying(false)}
-                  className="h-full w-full object-contain"
-                />
+              <video
+                ref={videoRef}
+                src="/a.mp4"
+                playsInline
+                preload="metadata"
+                disablePictureInPicture
+                onLoadedMetadata={handleVideoLoaded}
+                onTimeUpdate={handleVideoTimeUpdate}
+                onPlay={() => setPlaying(true)}
+                onPause={() => setPlaying(false)}
+                className="h-full w-full object-contain"
+              />
 
                 {activeSubtitle && (
                   <span
