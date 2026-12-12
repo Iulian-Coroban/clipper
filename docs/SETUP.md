@@ -91,7 +91,9 @@ Ce completezi în `.env`:
 | `HF_TOKEN` | token Hugging Face (Settings → Access Tokens) | transcrierea cu diarizare |
 | `WHISPER_DEVICE` | `cuda` (GPU NVIDIA) sau `cpu` | transcrierea |
 | `WHISPER_COMPUTE_TYPE` | `float16` pe GPU, `int8` pe CPU | transcrierea |
-| `WHISPER_MODEL` | `large-v3` pe GPU; `medium`/`small` pe CPU | transcrierea |
+| `WHISPER_MODEL` | `large-v3` pe GPU; `medium`/`small`/`large-v3-turbo` pe CPU | transcrierea |
+| `WHISPER_THREADS` | `0` pe GPU; pe CPU, numărul optim (vezi §4) | transcrierea |
+| `WHISPER_BATCH_SIZE` | `4` (implicit) pe GPU și CPU | transcrierea |
 
 Verificare fără să afișezi cheia:
 ```bash
@@ -172,6 +174,29 @@ print("aliniere ok")
 EOF
 ```
 Modelele ajung în `~/.cache/huggingface` și `~/.cache/torch`.
+
+**Transcriere pe CPU — fire și batch size:** pe un CPU fără GPU, `WHISPER_THREADS`
+(fire pentru transcriere+aliniere) și `WHISPER_BATCH_SIZE` au efect vizibil asupra
+vitezei, fără să schimbe calitatea transcrierii. Măsurat pe un laptop AMD cu 22 de
+fire logice, clip de 2 min (130s audio), `large-v3-turbo`/`int8`:
+
+| fire | batch | transcriere | aliniere | total | factor realtime |
+|---|---|---|---|---|---|
+| 4  | 4 | 39.4s | 20.8s | 74.4s | 1.75x |
+| 8  | 4 | 33.0s | 17.7s | 62.9s | 2.07x |
+| 12 | 4 | 30.9s | 17.4s | 59.8s | 2.17x |
+| **16** | **4** | **30.6s** | **15.8s** | **58.6s** | **2.22x** |
+| 20 | 4 | 33.8s | 16.2s | 62.4s | 2.08x |
+| 16 | 8  | 30.6s | 15.9s | 58.7s | 2.22x |
+| 16 | 16 | 31.3s | 17.1s | 61.4s | 2.12x |
+
+Peste numărul de nuclee fizice, mai multe fire nu ajută (vezi 20 vs. 16); batch
+size mai mare nu ajută pe CPU (doar pe GPU, unde paralelizează pe GPU-ul propriu-zis).
+Recomandare: **`WHISPER_THREADS` = numărul de nuclee logice, fără să depășești
+punctul unde timpul crește din nou** (aici 16 din 22); `WHISPER_BATCH_SIZE` rămâne
+pe `4` — nu are nevoie de ajustare pe CPU. Remăsoară pe propriul CPU, nu presupune
+că 16 e optim și la tine (rulează `--from-step transcribe --to-step transcribe
+--force` cu `WHISPER_THREADS` diferit de fiecare dată, ca să nu folosești cache-ul).
 
 ---
 
