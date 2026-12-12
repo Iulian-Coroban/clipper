@@ -1,9 +1,10 @@
 import random
 from pathlib import Path
 
-from baseline import _percentile, _summary, build_duration_pool, place_random_clips
+from baseline import _percentile, _summary, build_duration_pool, place_random_clips, run_random_trials
 
-from app.schemas import Clip, Clips, write_json
+from app.schemas import Clip, Clips, Transcript, write_json
+from eval_schemas import GroundTruth, GroundTruthClip
 
 
 def test_place_random_clips_respects_bounds_and_no_overlap() -> None:
@@ -67,3 +68,31 @@ def test_percentile_monotonic() -> None:
     assert _percentile(values, 0.0) == 1.0
     assert _percentile(values, 1.0) == 5.0
     assert _percentile(values, 0.05) < _percentile(values, 0.95)
+
+
+def test_run_random_trials_computes_avg_iou_only_on_hit_trials(tmp_path: Path) -> None:
+    episode_dir = tmp_path / "ep_a"
+    episode_dir.mkdir()
+    write_json(episode_dir / "transcript.json", Transcript(language="ro", duration=100.0, words=[]))
+    write_json(
+        episode_dir / "ground_truth.json",
+        GroundTruth(clips=[GroundTruthClip(start=0.0, end=100.0, match_score=100.0)]),
+    )
+
+    # pool cu o singură durată aproape cât tot episodul: orice plasare aleatoare
+    # se suprapune aproape total cu ground truth-ul -> hit garantat la fiecare repetiție.
+    summary = run_random_trials(
+        episodes_dir=tmp_path,
+        slugs=["ep_a"],
+        pool=[95.0],
+        iou=0.3,
+        k=8,
+        n_random=1,
+        trials=20,
+        seed=0,
+    )
+
+    assert summary["avg_iou_on_hits_skipped_trials"] == 0
+    assert summary["avg_iou_on_hits"] is not None
+    assert summary["avg_iou_on_hits"]["mean"] >= 0.9
+    assert summary["episodes_with_hit"]["mean"] == 1.0

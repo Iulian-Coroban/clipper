@@ -124,10 +124,12 @@ def run_random_trials(
     precisions: list[float] = []
     recalls: list[float] = []
     episodes_with_hit: list[int] = []
+    avg_ious_on_hits: list[float] = []  # doar din repetițiile cu >=1 episod cu hit
 
     for _ in range(trials):
         trial_precisions = []
         trial_recalls = []
+        trial_hit_ious = []
         hits_this_trial = 0
         for slug in slugs:
             clips = place_random_clips(durations[slug], pool, n_random, rng)
@@ -136,14 +138,20 @@ def run_random_trials(
             trial_recalls.append(report["recall"])
             if report["hits"] >= 1:
                 hits_this_trial += 1
+                trial_hit_ious.append(report["avg_iou"])
         precisions.append(statistics.mean(trial_precisions))
         recalls.append(statistics.mean(trial_recalls))
         episodes_with_hit.append(hits_this_trial)
+        if trial_hit_ious:
+            avg_ious_on_hits.append(statistics.mean(trial_hit_ious))
 
+    skipped = trials - len(avg_ious_on_hits)
     return {
         "precision_at_k": _summary(precisions),
         "recall": _summary(recalls),
         "episodes_with_hit": _summary(episodes_with_hit),
+        "avg_iou_on_hits": _summary(avg_ious_on_hits) if avg_ious_on_hits else None,
+        "avg_iou_on_hits_skipped_trials": skipped,
     }
 
 
@@ -186,8 +194,11 @@ def print_comparison(model_scores: dict[str, dict], random_summary: dict, n_epis
     model_precision = statistics.mean(r["precision_at_k"] for r in model_scores.values())
     model_recall = statistics.mean(r["recall"] for r in model_scores.values())
     model_hit_episodes = sum(1 for r in model_scores.values() if r["hits"] > 0)
+    model_hit_ious = [r["avg_iou"] for r in model_scores.values() if r["hits"] > 0]
+    model_avg_iou = statistics.mean(model_hit_ious) if model_hit_ious else None
 
     rp, rr, re = random_summary["precision_at_k"], random_summary["recall"], random_summary["episodes_with_hit"]
+    riou = random_summary["avg_iou_on_hits"]
 
     print()
     print(f"{'metrică':<28} {'model':>14} {'aleatoriu (medie [5-95%])':>34}")
@@ -203,6 +214,15 @@ def print_comparison(model_scores: dict[str, dict], random_summary: dict, n_epis
         f"{'episoade cu >=1 hit':<28} {f'{model_hit_episodes}/{n_episodes}':>14} "
         f"{re['mean']:>6.1f} [{re['p5']:.1f} - {re['p95']:.1f}] / {n_episodes}"
     )
+    model_iou_str = f"{model_avg_iou:.3f}" if model_avg_iou is not None else "-"
+    if riou is not None:
+        riou_str = f"{riou['mean']:>10.3f} [{riou['p5']:.3f} - {riou['p95']:.3f}]"
+        skipped = random_summary["avg_iou_on_hits_skipped_trials"]
+        if skipped:
+            riou_str += f"  ({skipped} repetiții fără niciun hit, excluse)"
+    else:
+        riou_str = "- (nicio repetiție cu hit)"
+    print(f"{'IoU mediu (doar hit-uri)':<28} {model_iou_str:>14} {riou_str}")
 
 
 def _parse_args() -> argparse.Namespace:
