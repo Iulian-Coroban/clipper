@@ -1,147 +1,472 @@
-
+import ClipEditor, {
+  type EditableClip,
+} from "../components/ClipEditor";
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import {
+  getJobClips,
+  resolveMediaUrl,
+  updateClip,
+  type ApiClip,
+} from "../api";
 
-export default function Processing() {
+function formatDuration(seconds: number) {
+  const safeSeconds = Math.max(0, Math.floor(seconds));
+  const minutes = Math.floor(safeSeconds / 60);
+  const remaining = safeSeconds % 60;
+
+  return `${String(minutes).padStart(2, "0")}:${String(
+    remaining
+  ).padStart(2, "0")}`;
+}
+
+function mapApiClip(clip: ApiClip): EditableClip {
+  return {
+    id: clip.id,
+    clipLabel: clip.clip_id,
+    hook: clip.hook ?? "",
+    duration: formatDuration(clip.end - clip.start),
+    score: clip.score ?? 0,
+    reason: clip.reason ?? "",
+    caption: clip.caption ?? "",
+    hashtags: clip.hashtags ?? [],
+    start: clip.start,
+    end: clip.end,
+    videoUrl: resolveMediaUrl(clip.video_url),
+    sourceUrl: resolveMediaUrl(clip.source_url),
+    subtitleCues: [],
+  };
+}
+
+function ClipPreview({
+  clip,
+  onClick,
+}: {
+  clip: EditableClip;
+  onClick: () => void;
+}) {
+  const videoRef = useState<HTMLVideoElement | null>(null);
+
+  const videoUrl = clip.videoUrl ?? clip.sourceUrl;
+  const previewStart = clip.videoUrl ? 0 : clip.start;
+  const previewEnd = clip.videoUrl
+    ? clip.end - clip.start
+    : clip.end;
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onClick}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onClick();
+        }
+      }}
+      onMouseEnter={() => {
+        const video = videoRef[0];
+        if (!video) return;
+
+        video.currentTime = previewStart;
+        video.play().catch(() => {});
+      }}
+      onMouseLeave={() => {
+        const video = videoRef[0];
+
+        if (video) {
+          video.pause();
+          video.currentTime = previewStart;
+        }
+      }}
+      className="group relative aspect-[9/12] cursor-pointer overflow-hidden bg-black"
+    >
+      {videoUrl ? (
+        <video
+          ref={(element) => {
+            videoRef[1](element);
+          }}
+          src={videoUrl}
+          muted
+          playsInline
+          preload="metadata"
+          onTimeUpdate={(event) => {
+            const video = event.currentTarget;
+
+            if (video.currentTime >= previewEnd) {
+              video.pause();
+              video.currentTime = previewStart;
+            }
+          }}
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        <div className="flex h-full items-center justify-center px-5 text-center text-sm text-gray-500">
+          Previzualizarea video nu este disponibilă.
+        </div>
+      )}
+
+      <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/20 transition group-hover:bg-black/5">
+        <div className="flex h-14 w-14 items-center justify-center rounded-full border border-white/30 bg-black/40 text-xl text-white backdrop-blur-sm transition group-hover:scale-110 group-hover:bg-violet-600">
+          ▶
+        </div>
+      </div>
+
+      <span className="absolute bottom-3 left-3 rounded bg-black/60 px-2 py-1 text-xs text-white">
+        Previzualizare · Clip {clip.clipLabel ?? clip.id}
+      </span>
+    </div>
+  );
+}
+
+export default function Results() {
   const location = useLocation();
   const navigate = useNavigate();
 
+  const jobId = location.state?.jobId as string | undefined;
   const fileName = location.state?.fileName as string | undefined;
-  const [progress, setProgress] = useState(0);
+  const jobError = location.state?.jobError as string | null | undefined;
 
-  const steps = [
-    { label: "Se încarcă videoclipul", threshold: 15 },
-    { label: "Se transcrie sunetul", threshold: 40 },
-    { label: "Se identifică cele mai bune momente", threshold: 65 },
-    { label: "Se creează clipurile", threshold: 90 },
-    { label: "Se finalizează procesarea", threshold: 100 },
-  ];
+  const [clips, setClips] = useState<EditableClip[]>([]);
+  const [editingClip, setEditingClip] = useState<EditableClip | null>(null);
+  const [selectedClip, setSelectedClip] = useState<EditableClip | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [saveMessage, setSaveMessage] = useState("");
 
   useEffect(() => {
-    if (!fileName) {
+    if (!jobId) {
       navigate("/", { replace: true });
       return;
     }
 
-    const interval = window.setInterval(() => {
-      setProgress((current) => {
-        const next = Math.min(current + 2, 100);
+    let active = true;
 
-        if (next === 100) {
-          window.clearInterval(interval);
+    async function loadClips() {
+      try {
+        setLoading(true);
+        setError("");
 
-          window.setTimeout(() => {
-            navigate("/results", {
-              state: { fileName },
-            });
-          }, 700);
+        const response = await getJobClips(jobId!);
+
+        if (!active) return;
+
+        setClips(response.clips.map(mapApiClip));
+      } catch (err) {
+        if (active) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Nu am putut încărca clipurile."
+          );
         }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
 
-        return next;
+    void loadClips();
+
+    return () => {
+      active = false;
+    };
+  }, [jobId, navigate]);
+
+  async function handleSave(updatedClip: EditableClip) {
+    setSaveMessage("");
+
+    try {
+      await updateClip(updatedClip.id, {
+        start: updatedClip.start,
+        end: updatedClip.end,
+        hook: updatedClip.hook,
+        caption: updatedClip.caption,
       });
-    }, 120);
 
-    return () => window.clearInterval(interval);
-  }, [fileName, navigate]);
+      setClips((previous) =>
+        previous.map((clip) =>
+          clip.id === updatedClip.id ? updatedClip : clip
+        )
+      );
 
-  const currentStep =
-    steps.find((step) => progress < step.threshold) ??
-    steps[steps.length - 1];
+      setEditingClip(null);
+
+      setSaveMessage(
+        "Modificările clipului au fost trimise către backend. Subtitrările și hashtag-urile rămân locale."
+      );
+    } catch (err) {
+      setSaveMessage(
+        err instanceof Error
+          ? `Nu am putut salva modificările: ${err.message}`
+          : "Nu am putut salva modificările."
+      );
+    }
+  }
 
   return (
     <div className="min-h-screen bg-[#101114] text-white">
-      <header className="flex h-16 items-center border-b border-white/10 px-8">
+      <header className="flex h-16 items-center justify-between border-b border-white/10 px-8">
         <span className="text-xl font-bold tracking-[0.2em]">
           CLIPPER<span className="text-violet-500">.</span>
         </span>
+
+        <button
+          onClick={() => navigate("/")}
+          className="rounded-lg border border-white/15 px-4 py-2 text-sm text-gray-300 transition hover:bg-white/10"
+        >
+          Videoclip nou
+        </button>
       </header>
 
-      <main className="flex min-h-[calc(100vh-64px)] flex-col items-center justify-center px-6">
-        <div className="w-full max-w-xl text-center">
-          <div className="mx-auto mb-8 flex h-20 w-20 items-center justify-center rounded-3xl bg-violet-500/15">
-            <svg
-              className="h-10 w-10 animate-pulse text-violet-400"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
+      <main className="mx-auto max-w-7xl px-6 py-12">
+        <p className="mb-3 text-sm font-medium uppercase tracking-[0.3em] text-violet-400">
+          Rezultatele tale
+        </p>
+
+        <h1 className="text-4xl font-bold">
+          Clipurile tale sunt gata.
+        </h1>
+
+        <p className="mt-4 text-gray-400">
+          Am găsit {clips.length} fragmente din{" "}
+          <span className="text-gray-200">
+            {fileName || "videoclipul tău"}
+          </span>.
+        </p>
+
+        {jobError && (
+          <div className="mt-6 rounded-xl border border-amber-500/20 bg-amber-500/10 p-4 text-sm text-amber-200">
+            <p className="font-semibold">
+              Procesarea nu a fost finalizată complet.
+            </p>
+            <p className="mt-1 text-amber-200/80">{jobError}</p>
+            <p className="mt-2 text-xs text-amber-200/60">
+              Clipurile deja generate sunt afișate mai jos, dacă sunt disponibile.
+            </p>
+          </div>
+        )}
+
+        {saveMessage && (
+          <div className="mt-6 rounded-lg border border-violet-500/20 bg-violet-500/10 p-3 text-sm text-violet-200">
+            {saveMessage}
+          </div>
+        )}
+
+        {loading && (
+          <p className="mt-10 text-sm text-gray-400">
+            Se încarcă rezultatele...
+          </p>
+        )}
+
+        {!loading && error && (
+          <div className="mt-10 rounded-xl border border-red-500/20 bg-red-500/10 p-5 text-sm text-red-300">
+            {error}
+            <button
+              onClick={() => navigate("/")}
+              className="ml-3 underline"
             >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="1.5"
-                d="M15 10l4.5-3v10L15 14M4 6h11v12H4z"
-              />
-            </svg>
+              Încarcă alt videoclip
+            </button>
           </div>
+        )}
 
-          <p className="mb-3 text-sm font-medium uppercase tracking-[0.3em] text-violet-400">
-            Inteligența artificială lucrează
-          </p>
+        {!loading && !error && clips.length === 0 && (
+          <div className="mt-10 rounded-xl border border-white/10 bg-[#191a20] p-8 text-center">
+            <h2 className="text-lg font-semibold">
+              Nu există clipuri disponibile.
+            </h2>
+            <p className="mt-2 text-sm text-gray-400">
+              Backend-ul nu a returnat încă fragmente pentru acest job.
+            </p>
+          </div>
+        )}
 
-          <h1 className="text-3xl font-bold sm:text-4xl">
-            Identificăm cele mai bune momente.
-          </h1>
-
-          <p className="mt-4 break-all text-sm text-gray-400">
-            Se procesează: {fileName}
-          </p>
-
-          <div className="mt-12">
-            <div className="mb-3 flex justify-between text-sm">
-              <span className="text-gray-400">
-                {currentStep.label}...
-              </span>
-
-              <span className="font-semibold text-violet-400">
-                {progress}%
-              </span>
-            </div>
-
-            <div className="h-2 overflow-hidden rounded-full bg-white/10">
+        {!loading && clips.length > 0 && (
+          <div className="mt-10 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+            {clips.map((clip) => (
               <div
-                className="h-full rounded-full bg-violet-500 transition-all duration-200"
-                style={{ width: `${progress}%` }}
-              />
+                key={clip.id}
+                className="overflow-hidden rounded-2xl border border-white/10 bg-[#191a20] transition hover:border-violet-500/40"
+              >
+                <ClipPreview
+                  clip={clip}
+                  onClick={() => setSelectedClip(clip)}
+                />
+
+                <div className="p-5">
+                  <div className="mb-3 flex items-center justify-between">
+                    <span className="text-xs font-medium uppercase tracking-wider text-violet-400">
+                      CLIP {clip.clipLabel ?? clip.id}
+                    </span>
+
+                    <span className="rounded-full bg-violet-500/15 px-3 py-1 text-xs text-violet-300">
+                      Scor {Math.round(clip.score * 100)}%
+                    </span>
+                  </div>
+
+                  <div className="mb-2">
+                    <h2 className="text-lg font-semibold">
+                      {clip.hook}
+                    </h2>
+
+                    <span className="mt-2 inline-block rounded bg-violet-500/15 px-2 py-1 text-[10px] font-medium text-violet-300">
+                      Generat cu AI
+                    </span>
+                  </div>
+
+                  <p className="mt-3 text-sm text-gray-400">
+                    {clip.caption}
+                  </p>
+
+                  <span className="mt-2 inline-block rounded bg-violet-500/15 px-2 py-1 text-[10px] font-medium text-violet-300">
+                    Generat cu AI
+                  </span>
+
+                  <div className="mt-4 rounded-lg border border-white/10 bg-white/[0.03] p-3">
+                    <p className="text-xs font-semibold text-violet-300">
+                      De ce l-am ales
+                    </p>
+
+                    <p className="mt-1 text-sm text-gray-400">
+                      {clip.reason || "Nu este disponibilă o explicație pentru acest fragment."}
+                    </p>
+                  </div>
+
+                  <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-4 text-xs text-gray-500">
+                    <span>{clip.duration}</span>
+                    <span>Format 9:16</span>
+                  </div>
+
+                  <p className="mt-3 text-xs text-violet-300">
+                    {clip.hashtags.map((tag) => `#${tag}`).join(" ")}
+                  </p>
+
+                  {clip.videoUrl && (
+                    <a
+                      href={clip.videoUrl}
+                      download={`clip-${clip.clipLabel ?? clip.id}.mp4`}
+                      className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-violet-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-violet-500"
+                    >
+                      <svg
+                        className="h-4 w-4"
+                        fill="none"
+                        stroke="currentColor"
+                        viewBox="0 0 24 24"
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeWidth="2"
+                          d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5 5-5M12 15V3"
+                        />
+                      </svg>
+
+                      Descarcă clipul
+                    </a>
+                  )}
+
+                  <button
+                    onClick={() => setEditingClip(clip)}
+                    className="mt-3 w-full rounded-lg border border-violet-500/40 px-4 py-3 text-sm font-semibold text-violet-300 transition hover:bg-violet-500/10"
+                  >
+                    Editează clipul
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {!loading && clips.length > 0 && (
+          <p className="mt-10 text-center text-xs text-gray-600">
+            Sunt afișate toate cele {clips.length} clipuri.
+          </p>
+        )}
+      </main>
+
+      {selectedClip && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
+          onClick={() => setSelectedClip(null)}
+        >
+          <div
+            className="relative w-full max-w-4xl overflow-hidden rounded-2xl border border-white/10 bg-[#191a20] shadow-2xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
+              <div>
+                <p className="text-xs font-medium uppercase tracking-wider text-violet-400">
+                  CLIP {selectedClip.clipLabel ?? selectedClip.id}
+                </p>
+
+                <h2 className="mt-1 font-semibold">
+                  {selectedClip.hook}
+                </h2>
+              </div>
+
+              <button
+                onClick={() => setSelectedClip(null)}
+                className="rounded-lg px-3 py-2 text-xl text-gray-400 transition hover:bg-white/10 hover:text-white"
+                aria-label="Închide playerul video"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="flex justify-center bg-black p-4">
+              {(selectedClip.videoUrl || selectedClip.sourceUrl) ? (
+                <video
+                  key={selectedClip.id}
+                  src={selectedClip.videoUrl ?? selectedClip.sourceUrl}
+                  controls
+                  autoPlay
+                  playsInline
+                  className="max-h-[70vh] w-full rounded-lg object-contain"
+                  onLoadedMetadata={(event) => {
+                    if (!selectedClip.videoUrl) {
+                      event.currentTarget.currentTime = selectedClip.start;
+                    }
+                  }}
+                  onTimeUpdate={(event) => {
+                    const video = event.currentTarget;
+                    const end = selectedClip.videoUrl
+                      ? selectedClip.end - selectedClip.start
+                      : selectedClip.end;
+
+                    if (video.currentTime >= end) {
+                      video.pause();
+                    }
+                  }}
+                >
+                  Browserul tău nu acceptă redarea video.
+                </video>
+              ) : (
+                <p className="p-12 text-sm text-gray-400">
+                  Nu există un fișier video disponibil pentru acest clip.
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between px-5 py-4">
+              <span className="text-sm text-gray-400">
+                {selectedClip.duration} · Format 9:16
+              </span>
+
+              <span className="text-sm text-violet-300">
+                Scor: {Math.round(selectedClip.score * 100)}%
+              </span>
             </div>
           </div>
-
-          <div className="mt-8 space-y-4 text-left">
-            {steps.map((step) => {
-              const completed = progress >= step.threshold;
-
-              return (
-                <div
-                  key={step.label}
-                  className="flex items-center gap-3 text-sm"
-                >
-                  <span
-                    className={`flex h-6 w-6 items-center justify-center rounded-full ${
-                      completed
-                        ? "bg-violet-500 text-white"
-                        : "bg-white/10 text-gray-500"
-                    }`}
-                  >
-                    {completed ? "✓" : "·"}
-                  </span>
-
-                  <span
-                    className={
-                      completed ? "text-white" : "text-gray-500"
-                    }
-                  >
-                    {step.label}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-
-          <p className="mt-10 text-xs text-gray-600">
-            Aceasta este o animație demonstrativă. Procesarea reală va fi
-            conectată ulterior la backend.
-          </p>
         </div>
-      </main>
+      )}
+
+      {editingClip && (
+        <ClipEditor
+          clip={editingClip}
+          onClose={() => setEditingClip(null)}
+          onSave={handleSave}
+        />
+      )}
     </div>
   );
 }

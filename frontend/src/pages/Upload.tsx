@@ -1,16 +1,22 @@
-
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { createJob } from "../api";
 
 export default function Upload() {
   const fileInput = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
+  const [error, setError] = useState("");
+
   const navigate = useNavigate();
 
   function handleFile(selectedFile?: File) {
     if (selectedFile && selectedFile.type.startsWith("video/")) {
       setFile(selectedFile);
+      setError("");
+    } else if (selectedFile) {
+      setError("Te rugăm să selectezi un fișier video valid.");
     }
   }
 
@@ -24,16 +30,39 @@ export default function Upload() {
     return (bytes / (1024 * 1024)).toFixed(1) + " MB";
   }
 
+  async function handleUpload() {
+    if (!file || isUploading) return;
+
+    setIsUploading(true);
+    setError("");
+
+    try {
+      const job = await createJob(file);
+
+      navigate("/processing", {
+        state: {
+          jobId: job.id,
+          fileName: file.name,
+        },
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Nu am putut încărca videoclipul."
+      );
+      setIsUploading(false);
+    }
+  }
+
   return (
     <div className="min-h-screen bg-[#101114] text-white">
-      {/* Navigare */}
       <header className="fixed left-0 top-0 z-50 flex h-16 w-full items-center border-b border-white/10 bg-[#101114]/95 px-8 backdrop-blur">
         <span className="text-xl font-bold tracking-[0.2em]">
           CLIPPER<span className="text-violet-500">.</span>
         </span>
       </header>
 
-      {/* Conținut principal */}
       <main className="flex min-h-screen flex-col items-center justify-center px-6 pt-16">
         <div className="mb-10 text-center">
           <p className="mb-4 text-sm font-medium uppercase tracking-[0.3em] text-violet-400">
@@ -53,25 +82,27 @@ export default function Upload() {
           </p>
         </div>
 
-        {/* Zona de încărcare */}
         <div
-          onClick={() => fileInput.current?.click()}
+          onClick={() => {
+            if (!isUploading) fileInput.current?.click();
+          }}
           onDragOver={(e) => {
             e.preventDefault();
             setIsDragging(true);
           }}
           onDragLeave={() => setIsDragging(false)}
           onDrop={handleDrop}
-          className={`w-full max-w-2xl cursor-pointer rounded-2xl border-2 border-dashed p-12 text-center transition-all duration-200 ${
+          className={`w-full max-w-2xl rounded-2xl border-2 border-dashed p-12 text-center transition-all duration-200 ${
             isDragging
               ? "border-violet-400 bg-violet-500/10"
               : "border-white/20 bg-[#191a20] hover:border-violet-500/70 hover:bg-[#1d1e26]"
-          }`}
+          } ${isUploading ? "cursor-wait opacity-60" : "cursor-pointer"}`}
         >
           <input
             ref={fileInput}
             type="file"
             accept="video/*"
+            disabled={isUploading}
             className="hidden"
             onChange={(e) => handleFile(e.target.files?.[0])}
           />
@@ -130,17 +161,19 @@ export default function Upload() {
           </p>
         </div>
 
-        {/* Acțiunea de încărcare */}
+        {error && (
+          <p className="mt-4 max-w-2xl text-center text-sm text-red-400">
+            {error}
+          </p>
+        )}
+
         {file && (
           <button
-            onClick={() => {
-              navigate("/processing", {
-                state: { fileName: file.name },
-              });
-            }}
-            className="mt-6 rounded-xl bg-violet-600 px-10 py-3.5 font-semibold text-white shadow-lg shadow-violet-900/20 transition hover:bg-violet-500"
+            onClick={handleUpload}
+            disabled={isUploading}
+            className="mt-6 rounded-xl bg-violet-600 px-10 py-3.5 font-semibold text-white shadow-lg shadow-violet-900/20 transition hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            Începe procesarea →
+            {isUploading ? "Se încarcă videoclipul..." : "Începe procesarea →"}
           </button>
         )}
 

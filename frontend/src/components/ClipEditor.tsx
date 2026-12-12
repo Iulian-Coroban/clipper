@@ -13,6 +13,7 @@ export type SubtitleCue = {
 
 export type EditableClip = {
   id: string;
+  clipLabel?: string;
   hook: string;
   duration: string;
   score: number;
@@ -21,6 +22,8 @@ export type EditableClip = {
   hashtags: string[];
   start: number;
   end: number;
+  videoUrl?: string;
+  sourceUrl?: string;
   subtitleCues: SubtitleCue[];
 };
 
@@ -407,7 +410,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
             </p>
 
             <h2 className="mt-1 text-base font-semibold text-white">
-              Clip {edited.id}
+              Clip {edited.clipLabel ?? edited.id}
             </h2>
           </div>
 
@@ -430,7 +433,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
               >
                 <video
                   ref={videoRef}
-                  src="/a.mp4"
+                  src={edited.sourceUrl ?? edited.videoUrl ?? undefined}
                   playsInline
                   preload="metadata"
                   disablePictureInPicture
@@ -910,7 +913,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
         {/* Bara de jos */}
         <footer className="flex items-center justify-between border-t border-white/10 px-5 py-3">
           <span className="text-[11px] text-gray-500">
-            Editor demo · Modificările sunt locale până la salvare
+            Modificările clipului se salvează în backend. Editările subtitrărilor și hashtag-urilor sunt locale.
           </span>
 
           <div className="flex gap-2">
