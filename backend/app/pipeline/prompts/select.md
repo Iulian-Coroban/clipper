@@ -40,7 +40,9 @@ Evită clipuri care:
 - `caption`: maximum 150 de caractere
 - `hashtags`: 3–6 hashtag-uri **unice** (nu repeta același hashtag), cu `#`, fără diacritice
 - `reason`: o propoziție care explică de ce funcționează clipul
-- `score`: un număr între 0 și 1 (0 = clip slab, 1 = clip excelent) — niciodată pe scara 0–10
+- `score`: un număr între 0 și 1 — niciodată pe scara 0–10. Scală: 0,8–1 =
+  moment excelent, pe care l-ai posta sigur; 0,5–0,7 = bun; sub 0,5 = slab.
+  Ordonează candidații din răspuns descrescător după `score`.
 - `segments`: lista de ID-uri de segmente **consecutive** care formează clipul (niciodată timpi — timpii se calculează separat, în refine.py)
 
 ## Transcript segmentat
@@ -54,4 +56,5 @@ Evită clipuri care:
 ## Instrucțiuni
 
 Alege cele mai bune momente din fragmentul de mai sus, respectând criteriile.
-Răspunde exclusiv prin apelul tool-ului `submit_clips`.
+Răspunde doar cu JSON, respectând schema cerută (obiect cu cheia `clips`, o
+listă de obiecte cu câmpurile din secțiunea Format de mai sus).
