@@ -431,7 +431,7 @@ export default function Results() {
         )}
 
         {!loading && clips.length > 0 && (
-          <div className="mt-10 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:gap-8">
+          <div className="results-grid mt-10 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:gap-8">
             {clips.map((clip, index) => (
               <div
                 key={clip.id}
@@ -452,8 +452,8 @@ export default function Results() {
                 </div>
 
                 <div className="flex flex-1 flex-col p-6">
-                  <div className="mb-3 flex items-center justify-between gap-2">
-                    <span className="text-sm font-medium uppercase tracking-wider text-violet-400">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <span className="whitespace-nowrap text-sm font-medium uppercase tracking-wider text-violet-400">
                       CLIP {clip.clipLabel ?? clip.id}
                     </span>
 
@@ -463,7 +463,7 @@ export default function Results() {
                       </span>
 
                       {recommendationLabel(clip.score) && (
-                        <span className="rounded-full bg-emerald-500/15 px-3 py-1 text-sm text-emerald-300">
+                        <span className="whitespace-nowrap rounded-full bg-emerald-500/15 px-3 py-1 text-sm text-emerald-300">
                           {recommendationLabel(clip.score)}
                         </span>
                       )}
