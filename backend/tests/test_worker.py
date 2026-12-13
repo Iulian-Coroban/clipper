@@ -194,10 +194,21 @@ def test_process_job_missing_job_does_nothing(tmp_path, monkeypatch) -> None:
     worker_module.process_job("nu-exista")
 
 
-def test_rerender_clip_calls_pipeline_with_reframe_to_render(tmp_path, monkeypatch) -> None:
+def test_rerender_clip_redoes_only_the_edited_clip(tmp_path, monkeypatch) -> None:
+    _use_tmp_db(tmp_path, monkeypatch)
     settings = worker_module.get_settings()
     monkeypatch.setattr(settings, "data_dir", str(tmp_path))
     monkeypatch.setattr(worker_module, "get_settings", lambda: settings)
+
+    with db_module.get_session() as session:
+        session.add(Job(id="job1", status="done", error="eroare veche"))
+        session.commit()
+
+    job_dir = tmp_path / "jobs" / "job1"
+    for cid in ("c1", "c2"):
+        for path in worker_module._clip_outputs(job_dir, cid):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"vechi-{cid}")
 
     captured = {}
 
@@ -207,12 +218,44 @@ def test_rerender_clip_calls_pipeline_with_reframe_to_render(tmp_path, monkeypat
         captured["from_step"] = from_step
         captured["to_step"] = to_step
         captured["force"] = force
+        with db_module.get_session() as session:
+            captured["error_during_run"] = session.get(Job, "job1").error
 
     monkeypatch.setattr(worker_module, "run_pipeline", _fake_run_pipeline)
 
     worker_module.rerender_clip("job1", "c1")
 
-    assert captured == {"from_step": "reframe", "to_step": "render", "force": True}
+    # fără force: cache-ul per clip sare peste c2
+    assert captured == {
+        "from_step": "reframe",
+        "to_step": "render",
+        "force": False,
+        "error_during_run": None,
+    }
+    assert not any(p.exists() for p in worker_module._clip_outputs(job_dir, "c1"))
+    assert all(p.read_text() == "vechi-c2" for p in worker_module._clip_outputs(job_dir, "c2"))
+
+
+def test_rerender_clip_failure_sets_error(tmp_path, monkeypatch) -> None:
+    _use_tmp_db(tmp_path, monkeypatch)
+    settings = worker_module.get_settings()
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(worker_module, "get_settings", lambda: settings)
+
+    with db_module.get_session() as session:
+        session.add(Job(id="job1", status="done"))
+        session.commit()
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("render a picat")
+
+    monkeypatch.setattr(worker_module, "run_pipeline", _boom)
+
+    with pytest.raises(RuntimeError):
+        worker_module.rerender_clip("job1", "c1")
+
+    with db_module.get_session() as session:
+        assert session.get(Job, "job1").error == "render a picat"
 
 
 # --- progres în interiorul pașilor ---------------------------------------------

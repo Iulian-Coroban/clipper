@@ -189,17 +189,34 @@ def process_job(job_id: str) -> None:
     _update_job(job_id, status="done", step=None, progress=100.0, eta_seconds=0.0)
 
 
-def rerender_clip(job_id: str, clip_id: str) -> None:
-    """Re-randează un singur clip: reframe -> subtitles -> render.
+def _clip_outputs(job_dir: Path, clip_id: str) -> list[Path]:
+    """Fișierele produse de reframe/subtitles/render pentru un singur clip."""
+    return [
+        job_dir / "reframe" / f"{clip_id}.json",
+        job_dir / "subs" / f"{clip_id}.ass",
+        job_dir / "out" / f"{clip_id}.mp4",
+        job_dir / "out" / f"{clip_id}.jpg",
+    ]
 
-    Azi pașii ăștia sunt încă NotImplementedError (sunt ai lui Mădălin) —
-    funcția e scrisă ca să existe firul de la PATCH până la coadă; eșecul
-    e normal până se implementează reframe/subtitles/render.
+
+def rerender_clip(job_id: str, clip_id: str) -> None:
+    """Re-randează UN singur clip: reframe -> subtitles -> render.
+
+    Înainte rula cu force=True, adică refăcea toate clipurile jobului ca să
+    schimbe unul. Acum ștergem doar fișierele clipului editat și rulăm fără
+    force: cache-ul per clip din reframe/subtitles/render sare peste celelalte
+    clipuri, iar fișierele lor rămân neatinse.
+
+    job.error se golește la început, ca frontendul (waitForRerender) să
+    recunoască un eșec nou chiar dacă are același mesaj ca unul vechi.
     """
     settings = get_settings()
     job_dir = Path(settings.data_dir) / "jobs" / job_id
+    _update_job(job_id, error=None)
+    for path in _clip_outputs(job_dir, clip_id):
+        path.unlink(missing_ok=True)
     try:
-        run_pipeline(job_dir, settings, from_step="reframe", to_step="render", force=True)
+        run_pipeline(job_dir, settings, from_step="reframe", to_step="render", force=False)
     except Exception as exc:
         logger.exception("rerender_clip(%s, %s) a eșuat", job_id, clip_id)
         _update_job(job_id, error=str(exc))

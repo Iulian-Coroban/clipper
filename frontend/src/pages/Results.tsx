@@ -221,6 +221,10 @@ export default function Results() {
     errorBefore: string | null | undefined
   ): Promise<"done" | "failed" | "timeout"> {
     const deadline = Date.now() + RERENDER_TIMEOUT_MS;
+    // Worker-ul golește job.error și șterge mp4-ul vechi când pornește
+    // re-randarea. După ce am văzut oricare dintre ele, orice eroare e nouă,
+    // chiar dacă are același text ca una de dinainte.
+    let workerStarted = false;
 
     while (Date.now() < deadline && mountedRef.current) {
       await wait(RERENDER_POLL_MS);
@@ -233,6 +237,7 @@ export default function Results() {
             await wait(1500);
             return "done";
           }
+          if (!now) workerStarted = true;
         } else {
           // Clipul nu avea încă un mp4: așteptăm să apară în /clips.
           const response = await getJobClips(jobId!);
@@ -241,7 +246,8 @@ export default function Results() {
         }
 
         const job = await getJob(jobId!);
-        if (job.error && job.error !== errorBefore) return "failed";
+        if (!job.error) workerStarted = true;
+        else if (workerStarted || job.error !== errorBefore) return "failed";
       } catch {
         // Eroare temporară de rețea: mai încercăm.
       }
@@ -425,7 +431,7 @@ export default function Results() {
         )}
 
         {!loading && clips.length > 0 && (
-          <div className="mt-10 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:gap-8">
+          <div className="results-grid mt-10 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:gap-8">
             {clips.map((clip, index) => (
               <div
                 key={clip.id}
@@ -446,8 +452,8 @@ export default function Results() {
                 </div>
 
                 <div className="flex flex-1 flex-col p-6">
-                  <div className="mb-3 flex items-center justify-between gap-2">
-                    <span className="text-sm font-medium uppercase tracking-wider text-violet-400">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <span className="whitespace-nowrap text-sm font-medium uppercase tracking-wider text-violet-400">
                       CLIP {clip.clipLabel ?? clip.id}
                     </span>
 
@@ -457,7 +463,7 @@ export default function Results() {
                       </span>
 
                       {recommendationLabel(clip.score) && (
-                        <span className="rounded-full bg-emerald-500/15 px-3 py-1 text-sm text-emerald-300">
+                        <span className="whitespace-nowrap rounded-full bg-emerald-500/15 px-3 py-1 text-sm text-emerald-300">
                           {recommendationLabel(clip.score)}
                         </span>
                       )}
