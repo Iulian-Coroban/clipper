@@ -12,6 +12,8 @@ Proiect realizat la **HackStage 2026**, provocarea *Content & producție*
 (Selly / Global Records), de Iulian, Mădălin și Alex. Testat pe episoadele
 **Poligraf** de pe canalul lui Selly.
 
+📄 **[Prezentarea proiectului (PDF)](docs/Prezentare-Clipper.pdf)**
+
 ![Rezultatele pe un episod real](docs/img/rezultate.png)
 
 ---
