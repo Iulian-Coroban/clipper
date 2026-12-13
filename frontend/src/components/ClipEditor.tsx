@@ -31,8 +31,17 @@ export type EditableClip = {
 type Props = {
   clip: EditableClip;
   onClose: () => void;
-  onSave: (clip: EditableClip) => void;
+  /** Respinge cu un Error dacă salvarea eșuează (mesajul e afișat în editor). */
+  onSave: (clip: EditableClip) => Promise<void>;
 };
+
+// Aceleași limite ca backend-ul (app/api/clips.py: MIN/MAX_CLIP_DURATION_S).
+const MIN_CLIP_S = 5;
+const MAX_CLIP_S = 90;
+
+function clamp(value: number, low: number, high: number) {
+  return Math.max(low, Math.min(high, value));
+}
 
 type DragMode = { type: "playhead" } | { type: "start" } | { type: "end" };
 
@@ -48,12 +57,40 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
     subtitleCues: clip.subtitleCues.map((cue) => ({ ...cue })),
   }));
 
-  const [videoDuration, setVideoDuration] = useState(60);
+  // null până se încarcă metadatele video-ului (durata episodului).
+  const [videoDuration, setVideoDuration] = useState<number | null>(null);
   const [currentTime, setCurrentTime] = useState(clip.start);
   const [dragMode, setDragMode] = useState<DragMode | null>(null);
   const [playing, setPlaying] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
 
-  const duration = Math.max(videoDuration, edited.end, 1);
+  const duration = Math.max(videoDuration ?? 60, edited.end, 1);
+  // Limita superioară pentru sfârșit: durata episodului, dacă e cunoscută.
+  const episodeEnd = videoDuration ?? Number.POSITIVE_INFINITY;
+  const clipDuration = edited.end - edited.start;
+  const originalDuration = clip.end - clip.start;
+
+  const trimError =
+    edited.start < 0
+      ? "Începutul nu poate fi înainte de 0 s."
+      : edited.end > episodeEnd + 0.05
+        ? "Sfârșitul depășește durata episodului."
+        : clipDuration < MIN_CLIP_S - 0.001
+          ? `Clipul trebuie să aibă cel puțin ${MIN_CLIP_S} s.`
+          : clipDuration > MAX_CLIP_S + 0.001
+            ? `Clipul poate avea cel mult ${MAX_CLIP_S} s.`
+            : "";
+
+  // Validitatea butoanelor „Setează ... aici” la poziția curentă.
+  const canSetStart =
+    currentTime >= 0 &&
+    edited.end - currentTime >= MIN_CLIP_S &&
+    edited.end - currentTime <= MAX_CLIP_S;
+  const canSetEnd =
+    currentTime <= episodeEnd &&
+    currentTime - edited.start >= MIN_CLIP_S &&
+    currentTime - edited.start <= MAX_CLIP_S;
 
   function updateField<K extends keyof EditableClip>(
     field: K,
@@ -112,14 +149,59 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
     }
 
     if (dragMode.type === "start") {
-      const nextStart = Math.min(time, edited.end - 0.5);
-      updateField("start", Math.max(0, nextStart));
+      updateField(
+        "start",
+        clamp(
+          time,
+          Math.max(0, edited.end - MAX_CLIP_S),
+          Math.max(0, edited.end - MIN_CLIP_S)
+        )
+      );
       return;
     }
 
     if (dragMode.type === "end") {
-      const nextEnd = Math.max(time, edited.start + 0.5);
-      updateField("end", Math.min(duration, nextEnd));
+      updateField(
+        "end",
+        clamp(
+          time,
+          edited.start + MIN_CLIP_S,
+          Math.min(episodeEnd, duration, edited.start + MAX_CLIP_S)
+        )
+      );
+    }
+  }
+
+  function playerTime() {
+    return videoRef.current?.currentTime ?? currentTime;
+  }
+
+  function setStartHere() {
+    const time = Math.round(playerTime() * 10) / 10;
+    if (edited.end - time < MIN_CLIP_S || edited.end - time > MAX_CLIP_S || time < 0) return;
+    updateField("start", time);
+  }
+
+  function setEndHere() {
+    const time = Math.round(playerTime() * 10) / 10;
+    if (time - edited.start < MIN_CLIP_S || time - edited.start > MAX_CLIP_S || time > episodeEnd) return;
+    updateField("end", time);
+  }
+
+  async function handleSave() {
+    if (trimError || saving) return;
+
+    setSaving(true);
+    setSaveError("");
+
+    try {
+      await onSave(edited);
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : "Nu am putut salva modificările."
+      );
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -147,7 +229,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
 
     if (!video) return;
 
-    if (video.currentTime >= edited.end) {
+    if (!video.paused && video.currentTime >= edited.end) {
       video.pause();
       video.currentTime = edited.start;
       setPlaying(false);
@@ -258,7 +340,8 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                 </h3>
 
                 <p className="mt-1 text-xs text-gray-500">
-                  Trage marginile pentru a ajusta clipul.
+                  Trage marginile sau folosește butoanele de mai jos, la
+                  poziția curentă a playerului.
                 </p>
               </div>
 
@@ -340,13 +423,64 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                 </div>
               </div>
 
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500">
-                <span>
-                  Clip: {edited.start.toFixed(1)}s – {edited.end.toFixed(1)}s
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button
+                  onClick={setStartHere}
+                  disabled={!canSetStart}
+                  title={
+                    canSetStart
+                      ? undefined
+                      : `Începutul trebuie să fie cu ${MIN_CLIP_S}–${MAX_CLIP_S} s înainte de sfârșit`
+                  }
+                  className="rounded-lg border border-violet-500/40 px-3 py-2 text-sm font-semibold text-violet-200 hover:bg-violet-500/10 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Setează început aici
+                </button>
+
+                <button
+                  onClick={setEndHere}
+                  disabled={!canSetEnd}
+                  title={
+                    canSetEnd
+                      ? undefined
+                      : `Sfârșitul trebuie să fie cu ${MIN_CLIP_S}–${MAX_CLIP_S} s după început, în episod`
+                  }
+                  className="rounded-lg border border-violet-500/40 px-3 py-2 text-sm font-semibold text-violet-200 hover:bg-violet-500/10 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Setează sfârșit aici
+                </button>
+
+                <span className="font-mono text-xs text-gray-400">
+                  poziție: {currentTime.toFixed(1)}s
+                </span>
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+                <span className="font-mono text-gray-300">
+                  {edited.start.toFixed(1)}s – {edited.end.toFixed(1)}s
                 </span>
 
-                <span>Linia albă = poziția curentă</span>
+                <span className="text-gray-300">
+                  Durată:{" "}
+                  <span className="font-semibold text-white">
+                    {clipDuration.toFixed(1)}s
+                  </span>
+                  {Math.abs(clipDuration - originalDuration) >= 0.05 && (
+                    <span className="text-gray-500">
+                      {" "}(inițial {originalDuration.toFixed(1)}s)
+                    </span>
+                  )}
+                </span>
               </div>
+
+              <p className="mt-1 text-xs text-gray-500">
+                Linia albă = poziția curentă · durată permisă {MIN_CLIP_S}–
+                {MAX_CLIP_S} s
+              </p>
+
+              {trimError && (
+                <p className="mt-2 text-sm text-amber-300">{trimError}</p>
+              )}
             </section>
 
             {/* PANOU DE EDITARE */}
@@ -387,8 +521,12 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
 
         {/* Bara de jos */}
         <footer className="flex items-center justify-between border-t border-white/10 px-5 py-3">
-          <span className="text-xs text-gray-500">
-            Modificările clipului se salvează în backend.
+          <span
+            className={`text-xs ${saveError ? "text-red-300" : "text-gray-500"}`}
+          >
+            {saveError
+              ? `Nu am putut salva: ${saveError}`
+              : "La salvare, dacă s-au schimbat capetele, clipul se re-randează."}
           </span>
 
           <div className="flex gap-2">
@@ -400,10 +538,11 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
             </button>
 
             <button
-              onClick={() => onSave(edited)}
-              className="rounded-lg bg-violet-600 px-5 py-2 text-sm font-semibold text-white hover:bg-violet-500"
+              onClick={handleSave}
+              disabled={Boolean(trimError) || saving}
+              className="rounded-lg bg-violet-600 px-5 py-2 text-sm font-semibold text-white hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              Salvează modificările
+              {saving ? "Se salvează…" : "Salvează modificările"}
             </button>
           </div>
         </footer>

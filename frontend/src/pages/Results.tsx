@@ -1,10 +1,12 @@
 import ClipEditor, {
   type EditableClip,
 } from "../components/ClipEditor";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
+  getJob,
   getJobClips,
+  mediaFingerprint,
   resolveMediaUrl,
   updateClip,
   type ApiClip,
@@ -48,6 +50,20 @@ function mapApiClip(clip: ApiClip): EditableClip {
     thumbUrl: resolveMediaUrl(clip.thumb_url),
     subtitleCues: [],
   };
+}
+
+// Re-randarea rulează reframe -> subtitles -> render pentru tot jobul
+// (app.worker.rerender_clip), deci poate dura câteva minute.
+const RERENDER_POLL_MS = 3000;
+const RERENDER_TIMEOUT_MS = 15 * 60 * 1000;
+
+function withCacheBust(url: string | undefined, token: number) {
+  if (!url) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}r=${token}`;
+}
+
+function wait(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function ClipPreview({
@@ -148,6 +164,15 @@ export default function Results() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [saveMessage, setSaveMessage] = useState("");
+  const [rendering, setRendering] = useState<Record<string, boolean>>({});
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!jobId) {
@@ -187,31 +212,134 @@ export default function Results() {
     };
   }, [jobId, navigate]);
 
+  async function waitForRerender(
+    clipId: string,
+    videoUrl: string | undefined,
+    before: string | null,
+    errorBefore: string | null | undefined
+  ): Promise<"done" | "failed" | "timeout"> {
+    const deadline = Date.now() + RERENDER_TIMEOUT_MS;
+
+    while (Date.now() < deadline && mountedRef.current) {
+      await wait(RERENDER_POLL_MS);
+
+      try {
+        if (videoUrl) {
+          const now = await mediaFingerprint(videoUrl);
+          if (now && now !== before) {
+            // Thumbnail-ul (.jpg) se scrie imediat după mp4.
+            await wait(1500);
+            return "done";
+          }
+        } else {
+          // Clipul nu avea încă un mp4: așteptăm să apară în /clips.
+          const response = await getJobClips(jobId!);
+          const fresh = response.clips.find((c) => c.id === clipId);
+          if (fresh?.video_url) return "done";
+        }
+
+        const job = await getJob(jobId!);
+        if (job.error && job.error !== errorBefore) return "failed";
+      } catch {
+        // Eroare temporară de rețea: mai încercăm.
+      }
+    }
+
+    return "timeout";
+  }
+
   async function handleSave(updatedClip: EditableClip) {
     setSaveMessage("");
 
-    try {
+    const original = clips.find((c) => c.id === updatedClip.id);
+    const timesChanged =
+      !original ||
+      original.start !== updatedClip.start ||
+      original.end !== updatedClip.end;
+    const label = updatedClip.clipLabel ?? updatedClip.id;
+
+    // Amprenta mp4-ului vechi și eroarea jobului, înainte de PATCH, ca să
+    // știm când a apărut clipul nou (sau dacă re-randarea a eșuat).
+    let before: string | null = null;
+    let errorBefore: string | null | undefined = null;
+    if (timesChanged) {
+      try {
+        if (original?.videoUrl) before = await mediaFingerprint(original.videoUrl);
+        errorBefore = (await getJob(jobId!)).error;
+      } catch {
+        // Doar pentru detecția stării; salvarea merge oricum.
+      }
+    }
+
+    // Erorile de PATCH (ex. 400 pe durată) ajung în editor, care rămâne deschis.
+    const saved = mapApiClip(
       await updateClip(updatedClip.id, {
         start: updatedClip.start,
         end: updatedClip.end,
         hook: updatedClip.hook,
         caption: updatedClip.caption,
-      });
+      })
+    );
 
-      setClips((previous) =>
-        previous.map((clip) =>
-          clip.id === updatedClip.id ? updatedClip : clip
-        )
-      );
+    setClips((previous) =>
+      previous.map((clip) => (clip.id === saved.id ? saved : clip))
+    );
+    setEditingClip(null);
 
-      setEditingClip(null);
+    if (!timesChanged) {
+      setSaveMessage(`Clipul ${label} a fost salvat.`);
+      return;
+    }
 
-      setSaveMessage("Modificările clipului au fost trimise către backend.");
-    } catch (err) {
+    setRendering((previous) => ({ ...previous, [saved.id]: true }));
+    setSaveMessage(
+      `Clipul ${label} se re-randează (${(saved.end - saved.start).toFixed(1)} s)… poate dura câteva minute.`
+    );
+
+    const outcome = await waitForRerender(
+      saved.id,
+      original?.videoUrl,
+      before,
+      errorBefore
+    );
+
+    if (!mountedRef.current) return;
+
+    setRendering((previous) => {
+      const next = { ...previous };
+      delete next[saved.id];
+      return next;
+    });
+
+    if (outcome === "failed") {
+      setSaveMessage(`Re-randarea clipului ${label} a eșuat. Verifică worker-ul.`);
+      return;
+    }
+
+    if (outcome === "timeout") {
       setSaveMessage(
-        err instanceof Error
-          ? `Nu am putut salva modificările: ${err.message}`
-          : "Nu am putut salva modificările."
+        `Re-randarea clipului ${label} durează neobișnuit de mult. Reîncarcă pagina mai târziu.`
+      );
+      return;
+    }
+
+    // Reîncarcă clipul din backend, cu URL-uri noi (ocolim cache-ul browserului).
+    try {
+      const response = await getJobClips(jobId!);
+      const fresh = response.clips.find((c) => c.id === saved.id);
+      if (fresh && mountedRef.current) {
+        const token = Date.now();
+        const mapped = mapApiClip(fresh);
+        mapped.videoUrl = withCacheBust(mapped.videoUrl, token);
+        mapped.thumbUrl = withCacheBust(mapped.thumbUrl, token);
+        setClips((previous) =>
+          previous.map((clip) => (clip.id === mapped.id ? mapped : clip))
+        );
+      }
+      setSaveMessage(`Clipul ${label} a fost re-randat și reîncărcat.`);
+    } catch {
+      setSaveMessage(
+        `Clipul ${label} a fost re-randat. Reîncarcă pagina ca să-l vezi.`
       );
     }
   }
@@ -301,10 +429,19 @@ export default function Results() {
                 key={clip.id}
                 className="flex h-full flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#191a20] transition hover:border-violet-500/40"
               >
-                <ClipPreview
-                  clip={clip}
-                  onClick={() => setSelectedClip(clip)}
-                />
+                <div className="relative">
+                  <ClipPreview
+                    key={clip.videoUrl ?? clip.sourceUrl ?? clip.id}
+                    clip={clip}
+                    onClick={() => setSelectedClip(clip)}
+                  />
+
+                  {rendering[clip.id] && (
+                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/70 text-base font-semibold text-violet-200">
+                      Se re-randează…
+                    </div>
+                  )}
+                </div>
 
                 <div className="flex flex-1 flex-col p-6">
                   <div className="mb-3 flex items-center justify-between gap-2">
@@ -359,7 +496,7 @@ export default function Results() {
                   </p>
 
                   <div className="mt-auto space-y-3 pt-5">
-                    {clip.videoUrl && (
+                    {clip.videoUrl && !rendering[clip.id] && (
                       <a
                         href={clip.videoUrl}
                         download={`clip-${clip.clipLabel ?? clip.id}.mp4`}
@@ -385,7 +522,8 @@ export default function Results() {
 
                     <button
                       onClick={() => setEditingClip(clip)}
-                      className="w-full rounded-lg border border-violet-500/40 px-4 py-3 text-base font-semibold text-violet-300 transition hover:bg-violet-500/10"
+                      disabled={Boolean(rendering[clip.id])}
+                      className="w-full disabled:cursor-not-allowed disabled:opacity-50 rounded-lg border border-violet-500/40 px-4 py-3 text-base font-semibold text-violet-300 transition hover:bg-violet-500/10"
                     >
                       Editează clipul
                     </button>
