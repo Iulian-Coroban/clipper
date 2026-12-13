@@ -1,5 +1,12 @@
 # Rolul 1 — Mădălin: Pipeline-ul video
 
+> **Notă (13.12.2026):** document de planificare, scris înainte de
+> implementare. Versiunea finală diferă în câteva puncte: selecția folosește
+> `claude-haiku-5-5` cu ieșire JSON cu schemă (nu tool use / Sonnet),
+> detecția feței folosește YuNet (nu MediaPipe), iar diarizarea nu e
+> implementată. Descrierea actuală, cu rezultatele evaluării, e în
+> [`README.md`](../README.md).
+
 > **Pe scurt:** tu transformi fișierul video brut într-un transcript cu timpi exacți și, la final, transformi deciziile de tăiere în clipuri verticale care arată profesionist: 9:16, fața în cadru, subtitrări animate.
 > Ești primul și ultimul pas din pipeline. Calitatea vizuală a clipurilor e responsabilitatea ta.
 

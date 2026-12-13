@@ -1,5 +1,12 @@
 # Rolul 3 — Tănase: Produsul (ce vede utilizatorul și juriul)
 
+> **Notă (13.12.2026):** document de planificare, scris înainte de
+> implementare. Versiunea finală diferă în câteva puncte: selecția folosește
+> `claude-haiku-5-5` cu ieșire JSON cu schemă (nu tool use / Sonnet),
+> detecția feței folosește YuNet (nu MediaPipe), iar diarizarea nu e
+> implementată. Descrierea actuală, cu rezultatele evaluării, e în
+> [`README.md`](../README.md).
+
 > **Pe scurt:** tu legi toate piesele într-o aplicație folosibilă: orchestratorul pipeline-ului, backend-ul cu coada de joburi, interfața web și demo-ul.
 > Fără partea ta, avem niște scripturi care merg în terminal. Cu ea, avem un produs pe care juriul îl poate folosi.
 

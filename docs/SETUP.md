@@ -9,7 +9,7 @@
 1. [Ce trebuie instalat pe sistem](#1-ce-trebuie-instalat-pe-sistem)
 2. [Clonare și `.env`](#2-clonare-și-env)
 3. [Backend — mediul Python ușor](#3-backend--mediul-python-ușor)
-4. [Mediul ML (WhisperX, MediaPipe) — doar pentru transcriere/video](#4-mediul-ml-whisperx-mediapipe--doar-pentru-transcrierevideo)
+4. [Mediul ML (WhisperX) — doar pentru transcriere/video](#4-mediul-ml-whisperx--doar-pentru-transcrierevideo)
 5. [Redis](#5-redis)
 6. [Pornirea aplicației](#6-pornirea-aplicației)
 7. [Docker Compose](#7-docker-compose)
@@ -87,8 +87,8 @@ Ce completezi în `.env`:
 | Variabilă | Valoare | Cine are nevoie |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | cheia ta, din Claude Console | oricine rulează pasul `select` |
-| `CLAUDE_MODEL` | `claude-haiku-5-5` (dezvoltare, ieftin) / `claude-sonnet-5-5` (demo) | idem |
-| `HF_TOKEN` | token Hugging Face (Settings → Access Tokens) | transcrierea cu diarizare |
+| `CLAUDE_MODEL` | `claude-haiku-5-5` (implicit, folosit și la demo) | idem |
+| `HF_TOKEN` | token Hugging Face (opțional) | doar pentru diarizare, care nu e încă folosită |
 | `WHISPER_DEVICE` | `cuda` (GPU NVIDIA) sau `cpu` | transcrierea |
 | `WHISPER_COMPUTE_TYPE` | `float16` pe GPU, `int8` pe CPU | transcrierea |
 | `WHISPER_MODEL` | `large-v3` pe GPU; `medium`/`small`/`large-v3-turbo` pe CPU | transcrierea |
@@ -107,7 +107,7 @@ git status                                   # .env NU trebuie să apară
 
 ## 3. Backend — mediul Python ușor
 
-Pentru API, worker, selecție, evaluare și teste. **Nu** conține WhisperX/MediaPipe.
+Pentru API, worker, selecție, evaluare și teste. **Nu** conține WhisperX.
 
 ```bash
 python3 -m venv backend/.venv
@@ -132,7 +132,7 @@ make test
 
 ---
 
-## 4. Mediul ML (WhisperX, MediaPipe) — doar pentru transcriere/video
+## 4. Mediul ML (WhisperX) — doar pentru transcriere/video
 
 Pentru `transcribe`, `reframe`, `render`. Pachetele grele nu suportă mereu cea mai nouă versiune de Python, așa că folosim **Python 3.12** (sau 3.11), într-un venv separat.
 
@@ -157,7 +157,7 @@ nvidia-smi
 python -c "import torch; print(torch.cuda.is_available(), torch.__version__)"   # True pe GPU
 ```
 
-**Hugging Face (pentru diarizare):**
+**Hugging Face (opțional, doar pentru diarizare, care nu e încă implementată în pipeline):**
 1. Fă-ți cont pe huggingface.co și creează un token (Settings → Access Tokens, tip „Read”).
 2. Pune-l în `.env` la `HF_TOKEN=`.
 3. Acceptă termenii modelelor pyannote folosite de WhisperX (pe pagina fiecărui model, butonul de acceptare). Dacă uiți unul, eroarea de la prima rulare îți spune exact care model lipsește.
@@ -257,7 +257,7 @@ docker compose up --build        # sau: make up
 Oprire: `Ctrl+C`, apoi `docker compose down`.
 
 **Limitări cunoscute ale configurației actuale** (de reparat dacă folosim Docker la demo):
-- Imaginea backend **nu** instalează pachetele ML (WhisperX, MediaPipe), deci `transcribe`/`reframe` nu merg în container.
+- Imaginea backend **nu** instalează pachetele ML (WhisperX), deci `transcribe`/`reframe` nu merg în container.
 - Imaginea are fontul DejaVu, nu Montserrat — subtitrările arată altfel decât local.
 - În containerul `frontend`, proxy-ul Vite trimite `/api` la `localhost:8000`, adică la el însuși, nu la containerul `api`. Pentru Docker trebuie țintit `http://api:8000`. **Recomandare:** rulați frontendul local (secțiunea 6), nu în Docker.
 
@@ -395,7 +395,7 @@ pip download -d wheels/ -e "backend[dev,ml]"
 pip install --no-index --find-links wheels/ -e "backend[dev,ml]"
 ```
 
-**Modelele WhisperX / pyannote:**
+**Modelele WhisperX:**
 ```bash
 tar czf modele.tgz -C ~ .cache/huggingface .cache/torch     # sursă
 tar xzf modele.tgz -C ~                                     # destinație
@@ -426,12 +426,11 @@ docker load -i redis.tar                    # destinație
 | `Connection refused` pe 6379 | Redis oprit | `docker start clipper-redis` |
 | `failed` cu „pasul 'X' nu e implementat încă” | pasul nu e gata | normal până se implementează pasul |
 | Eroare 401 de la Claude | cheie greșită/lipsă | verifică `.env`, din rădăcină |
-| Eroare 404 „model not found” de la Claude | nume de model greșit | `claude-haiku-5-5` / `claude-sonnet-5-5` |
+| Eroare 404 „model not found” de la Claude | nume de model greșit | verifică `CLAUDE_MODEL` (implicit `claude-haiku-5-5`) |
 | API și worker văd date diferite | pornite din foldere diferite | ambele din rădăcină |
 | Frontendul nu primește date | API-ul nu rulează sau proxy greșit | `curl localhost:8000/api/health`; vezi `vite.config.ts` |
 | Port ocupat (8000 / 5173) | proces vechi | `lsof -i :8000` și `kill PID` |
 | `torch.cuda.is_available()` = False | torch fără CUDA sau driver lipsă | reinstalează torch cu CUDA; `nvidia-smi` |
-| Diarizarea dă eroare de acces | termenii pyannote neacceptați | acceptă-i pe Hugging Face, verifică `HF_TOKEN` |
 | Subtitrări fără diacritice / alt font | Montserrat lipsă | instalează fontul (secțiunea 1) |
 | `docker: permission denied` | utilizatorul nu e în grupul docker | `sudo usermod -aG docker $USER`, apoi logout |
 
