@@ -1,5 +1,12 @@
 # Clipper — ce face tool-ul și cum funcționează
 
+> **Notă (13.12.2026):** document de planificare, scris înainte de
+> implementare. Versiunea finală diferă în câteva puncte: selecția folosește
+> `claude-haiku-5-5` cu ieșire JSON cu schemă (nu tool use / Sonnet),
+> detecția feței folosește YuNet (nu MediaPipe), iar diarizarea nu e
+> implementată. Descrierea actuală, cu rezultatele evaluării, e în
+> [`README.md`](../README.md).
+
 > Documentul de referință al proiectului. Explică **ce** face tool-ul, **pentru cine**, **cum** funcționează fiecare parte, **de ce** am ales așa și **ce limite** are.
 > Pentru sarcinile fiecărui membru al echipei, vezi `docs/rol-1-madalin-video.md`, `docs/rol-2-iulian-selectie.md` și `docs/rol-3-tanase-produs.md`.
 

@@ -1,53 +1,49 @@
 # AI Usage — Clipper
 
-Document cerut de regulamentul hackathonului: ce biblioteci/modele am folosit,
-ce date, și ce părți din proiect au fost generate sau asistate de AI.
+Document cerut de regulamentul hackathonului: ce biblioteci și modele am
+folosit, ce date, și ce părți din proiect au fost generate sau asistate de AI.
 
 ## Biblioteci și modele
 
 | Bibliotecă / model | Rol în proiect | Sursă |
 |---|---|---|
 | **WhisperX** (`faster-whisper`, model `large-v3`) | Transcriere audio → text, cu timpi | open-source, [github.com/m-bain/whisperX](https://github.com/m-bain/whisperX) |
-| **wav2vec2** (model de aliniere pentru română) | Aliniere text-audio, timpi exacți per cuvânt | model pre-trained, via WhisperX |
-| **pyannote** (`speaker-diarization`, `segmentation`) | Diarizare — cine vorbește când | open-source, Hugging Face, necesită `HF_TOKEN` |
-| **MediaPipe** (Face Detection) | Detectarea feței pentru reîncadrare 9:16 | open-source, Google |
-| **Claude** (`claude-haiku-4-5` în dezvoltare, `claude-sonnet-5` pentru comparație finală) | Selecția momentelor din transcript + generarea hook/caption/hashtags | Anthropic, prin SDK-ul `anthropic` |
+| **wav2vec2** (model de aliniere pentru română) | Timpi exacți pentru fiecare cuvânt | model pre-antrenat, prin WhisperX |
+| **YuNet** (OpenCV `FaceDetectorYN`) | Detectarea feței pentru reîncadrarea 9:16 | open-source, OpenCV |
+| **Claude** (`claude-haiku-5-5`, implicit) | Selecția momentelor din transcript + hook, descriere, hashtag-uri, motivul alegerii | Anthropic, prin SDK-ul `anthropic` |
 | **ffmpeg** | Tăiere, crop, subtitrări arse, encodare video | open-source |
-| **rapidfuzz** | Potrivire aproximativă de text (alinierea shorts-urilor reale pentru evaluare) | open-source |
+| **rapidfuzz** | Potrivire aproximativă de text (alinierea shorts-urilor reale, pentru evaluare) | open-source |
+
+Diarizarea (pyannote) a fost planificată, dar **nu** e folosită în versiunea
+finală. MediaPipe a fost înlocuit cu YuNet.
 
 ## Surse de date
 
-- Videoclipurile procesate: episoade publice „Poligraf” ale lui Selly (podcast/interviu, în română).
-- Shorts-urile reale folosite pentru evaluare (`eval/`): clipuri deja postate public din aceleași episoade, folosite ca „ground truth” pentru a măsura cât de bine alege tool-ul momentele (vezi `docs/despre-tool.md`, secțiunea 11).
-- Niciun set de date privat sau al unor terți nu este folosit; toate sursele video sunt publice.
+- Videoclipurile procesate: episoade publice „Poligraf” de pe canalul lui Selly (în română).
+- Shorts-urile reale folosite la evaluare (`eval/`): clipuri postate public din aceleași episoade, folosite ca „ground truth” pentru a măsura cât de bine alege tool-ul momentele.
+- Nu folosim date private sau ale unor terți; toate sursele video sunt publice și sunt folosite doar în cadrul evenimentului.
 
 ## Ce a fost generat sau asistat de AI
 
-- **Codul proiectului**: scris cu asistența **Claude Code** (acest instrument), pe baza cerințelor echipei. Fiecare membru a revizuit și a rulat codul propriu înainte de commit.
+- **Codul proiectului:** scris cu asistența **Claude Code**, pe baza cerințelor echipei. Fiecare schimbare a intrat printr-un pull request, cu teste (313 teste la final), revizuit de membrul echipei responsabil de modul.
 - **Selecția momentelor și textele de postare** (`hook`, `caption`, `hashtags`, `reason`): generate de **Claude** (modelul din `CLAUDE_MODEL`), pe baza transcriptului segmentat. Promptul exact e în `backend/app/pipeline/prompts/select.md`.
-- **Reîncadrarea video** (MediaPipe) și **transcrierea** (WhisperX) nu folosesc Claude — sunt modele specializate, rulate local.
-- **Textele generate de Claude sunt etichetate în interfață** (ex. un indicator vizual pe `ClipCard`/`caption` care arată că hook-ul, descrierea și hashtag-urile au fost propuse de AI), ca utilizatorul să știe ce a scris un om și ce a generat modelul.
+- **Transcrierea** (WhisperX) și **reîncadrarea** (YuNet) nu folosesc Claude: sunt modele specializate, rulate local.
+- **Textele generate de AI sunt etichetate în interfață** cu „Generat cu AI”, ca utilizatorul să știe ce a propus modelul.
+- **Prezentarea și documentația** au fost redactate cu ajutorul Claude și verificate de echipă.
 
-## Reproductibilitate (select.py)
+## Cost și reproductibilitate
 
-Am încercat să fixăm `temperature=0` la toate apelurile, pentru rulări
-reproductibile. **Nu e posibil pentru `claude-haiku-5-5`**: SDK-ul `anthropic`
-(2.20.0) nu mai are deloc `temperature`/`top_p`/`top_k` în semnătura
-`messages.create()`, iar trimiterea lor manuală (`extra_body`) e respinsă de
-server cu `400 — Extra inputs are not permitted`. Această generație de
-modele Claude nu expune niciun control de sampling prin API. În consecință,
-două rulări ale pipeline-ului pe același transcript pot alege clipuri
-diferite — am verificat empiric asta (vezi notele din `select.py` și
-rularea „v3 de două ori” din istoricul echipei).
+- Un episod de 22 de minute a folosit ~22.000 de tokeni (15.760 input, 6.699 output), adică **sub 1 cent**. Valorile reale ale fiecărui job sunt în `selection_stats.json`.
+- Modelele Claude din această generație nu acceptă `temperature`/`top_p`/`top_k` (serverul răspunde `400 — Extra inputs are not permitted`). Două rulări pe același transcript pot alege clipuri ușor diferite; de aceea evaluăm pe 13 episoade și comparăm cu un reper aleator.
 
-## Pe module (de completat de fiecare)
+## Pe module
 
 | Modul | Bibliotecă / model | Date folosite | Generat/asistat de AI | Observații |
 |---|---|---|---|---|
-| `pipeline/segment.py`, `refine.py` | — (logică Python, fără AI) | `transcript.json` / `selection.json` | Cod scris cu Claude Code | Reguli deterministe, fără apel la model |
-| `pipeline/select.py` | Claude (`claude-haiku-4-5` / `claude-sonnet-5`) | `segments.json` | Cod scris cu Claude Code; **selecția + textele** generate de Claude | Vezi `selection_stats.json` per job pentru cost/durată |
-| `eval/align_shorts.py`, `score.py` | rapidfuzz | shorts-uri reale + transcript | Cod scris cu Claude Code | — |
-| `pipeline/ingest.py`, `transcribe.py` | WhisperX, pyannote | `input.mp4` → `audio.wav` | *(TODO — Mădălin)* | |
-| `pipeline/reframe.py`, `subtitles.py`, `render.py` | MediaPipe, ffmpeg | `clips.json`, `transcript.json` | *(TODO — Mădălin)* | |
-| `api/`, `worker.py`, `db.py`, `models.py`, `main.py` | FastAPI, SQLModel, RQ | `Job`/`Clip` (DB) | *(TODO — Tănase)* | |
-| `frontend/` | React, Tailwind | date din API | *(TODO — Tănase)* | Aici se pune eticheta vizuală „generat de AI” pe texte |
+| `pipeline/segment.py`, `refine.py` | — (logică Python) | `transcript.json` / `selection.json` | Cod scris cu Claude Code | Reguli deterministe, fără apel la model |
+| `pipeline/select.py` | Claude (`claude-haiku-5-5`) | `segments.json` | Cod scris cu Claude Code; **selecția + textele** generate de Claude | Ieșire JSON cu schemă; cost/durată în `selection_stats.json` |
+| `eval/` | rapidfuzz | shorts-uri reale + transcript | Cod scris cu Claude Code | Comparat cu un reper aleator (200 de rulări) |
+| `pipeline/ingest.py`, `proxy.py`, `transcribe.py` | WhisperX, wav2vec2, ffmpeg | `input.mp4` → `audio.wav`, `transcript.json` | Cod scris cu Claude Code | Rulează local, pe GPU sau CPU |
+| `pipeline/reframe.py`, `subtitles.py`, `render.py` | YuNet (OpenCV), ffmpeg | `clips.json`, `transcript.json` | Cod scris cu Claude Code | Rulează local |
+| `api/`, `worker.py`, `db.py`, `models.py`, `main.py` | FastAPI, SQLModel, Redis + RQ | `Job` / `Clip` (DB) | Cod scris cu Claude Code | — |
+| `frontend/` | React, TypeScript, Vite, Tailwind | date din API | Cod scris cu Claude Code | Eticheta „Generat cu AI” pe texte |

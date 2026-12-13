@@ -1,5 +1,12 @@
 # Rolul 2 — Iulian: Inteligența (ce momente alegem și de ce)
 
+> **Notă (13.12.2026):** document de planificare, scris înainte de
+> implementare. Versiunea finală diferă în câteva puncte: selecția folosește
+> `claude-haiku-5-5` cu ieșire JSON cu schemă (nu tool use / Sonnet),
+> detecția feței folosește YuNet (nu MediaPipe), iar diarizarea nu e
+> implementată. Descrierea actuală, cu rezultatele evaluării, e în
+> [`README.md`](../README.md).
+
 > **Pe scurt:** primești transcriptul și decizi ce bucăți devin clipuri. Construiești segmentarea, selecția cu Claude, rafinarea timpilor și evaluarea care ne dă cifra pentru pitch.
 > Ești „creierul” produsului: dacă momentele alese sunt bune, juriul zice „wow”; dacă nu, nicio subtitrare frumoasă nu salvează demo-ul.
 
