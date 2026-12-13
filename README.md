@@ -14,6 +14,8 @@ Proiect realizat la **HackStage 2026**, provocarea *Content & producție*
 
 📄 **[Prezentarea proiectului (PDF)](docs/Prezentare-Clipper.pdf)**
 
+Link prezentare: https://drive.google.com/file/d/11UxGeuymA7iOAV4JXJf01D38GWSZ_Unl/view?usp=sharing
+
 ![Rezultatele pe un episod real](docs/img/rezultate.png)
 
 ---
