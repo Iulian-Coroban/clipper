@@ -261,7 +261,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
         {/* Bara de sus */}
         <header className="flex items-center justify-between border-b border-white/10 px-5 py-3">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-violet-400">
+            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-violet-400 normal-ui:text-[10px]">
               CLIPPER / EDITOR
             </p>
 
@@ -283,7 +283,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
           {/* STÂNGA: Previzualizare video */}
           <section className="flex min-w-0 flex-1 items-center justify-center overflow-y-auto bg-[#0b0c0f] p-4">
             <div className="flex flex-col items-center">
-              <div className="relative h-[min(60vh,760px)] aspect-[9/16] shrink-0 overflow-hidden rounded-xl bg-black">
+              <div className="relative h-[min(60vh,760px)] normal-ui:h-[min(72vh,760px)] aspect-[9/16] shrink-0 overflow-hidden rounded-xl bg-black">
                 <video
                   ref={videoRef}
                   src={edited.sourceUrl ?? edited.videoUrl ?? undefined}
@@ -323,7 +323,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                   Tăiere clip
                 </h3>
 
-                <p className="mt-1 text-xs text-gray-500">
+                <p className="mt-1 text-xs text-gray-500 normal-ui:text-[11px]">
                   Trage mânerele din stânga și din dreapta ca să tai de la
                   început sau de la final. Zona hașurată se elimină.
                 </p>
@@ -386,7 +386,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                 />
               </div>
 
-              <div className="mt-1 flex justify-between font-mono text-xs text-gray-500">
+              <div className="mt-1 flex justify-between font-mono text-xs text-gray-500 normal-ui:text-[10px]">
                 <span>{formatClipTime(0)}</span>
                 <span>{formatClipTime(span)}</span>
               </div>
@@ -456,7 +456,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
         {/* Bara de jos */}
         <footer className="flex items-center justify-between border-t border-white/10 px-5 py-3">
           <span
-            className={`text-xs ${saveError ? "text-red-300" : "text-gray-500"}`}
+            className={`text-xs normal-ui:text-[11px] ${saveError ? "text-red-300" : "text-gray-500"}`}
           >
             {saveError
               ? `Nu am putut salva: ${saveError}`
