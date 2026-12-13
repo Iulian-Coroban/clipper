@@ -45,6 +45,8 @@ function mapApiClip(clip: ApiClip): EditableClip {
     hashtags: clip.hashtags ?? [],
     start: clip.start,
     end: clip.end,
+    originalStart: clip.original_start ?? undefined,
+    originalEnd: clip.original_end ?? undefined,
     videoUrl: resolveMediaUrl(clip.video_url),
     sourceUrl: resolveMediaUrl(clip.source_url),
     thumbUrl: resolveMediaUrl(clip.thumb_url),

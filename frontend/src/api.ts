@@ -41,6 +41,9 @@ export type ApiClip = {
   video_url?: string | null;
   thumb_url?: string | null;
   source_url?: string | null;
+  /** Intervalul generat inițial; null dacă backend-ul nu-l poate calcula. */
+  original_start?: number | null;
+  original_end?: number | null;
 };
 
 export type Transcript = {

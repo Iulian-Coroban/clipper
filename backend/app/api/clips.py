@@ -15,7 +15,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from app.api._clip_view import clip_to_dict
+from app.api._clip_view import clip_to_dict, original_bounds
 from app.config import Settings, get_settings
 from app.db import get_session
 from app.models import Clip as ClipModel
@@ -50,6 +50,7 @@ async def update_clip(clip_id: str, patch: ClipPatch) -> dict:
 
         if times_changed:
             _validate_times(row.job_id, settings, new_start, new_end)
+            _validate_within_original(row, settings, new_start, new_end)
             row.version += 1
 
         row.start = new_start
@@ -93,6 +94,25 @@ def _validate_times(job_id: str, settings: Settings, start: float, end: float) -
         raise HTTPException(
             status_code=400,
             detail=f"clipul trebuie să fie în interiorul episodului (0-{episode_duration:.1f}s)",
+        )
+
+
+# Toleranță pentru rotunjiri float între frontend și backend.
+ORIGINAL_BOUNDS_EPS_S = 0.01
+
+
+def _validate_within_original(row: ClipModel, settings: Settings, start: float, end: float) -> None:
+    """Editorul permite doar tăiere: start/end trebuie să rămână în intervalul
+    generat inițial pentru clip (dacă se poate calcula)."""
+    bounds = original_bounds(row, Path(settings.data_dir) / "jobs" / row.job_id)
+    if bounds is None:
+        return
+    orig_start, orig_end = bounds
+    if start < orig_start - ORIGINAL_BOUNDS_EPS_S or end > orig_end + ORIGINAL_BOUNDS_EPS_S:
+        raise HTTPException(
+            status_code=400,
+            detail=f"clipul poate fi doar tăiat, în intervalul original "
+            f"({orig_start:.1f}-{orig_end:.1f}s)",
         )
 
 

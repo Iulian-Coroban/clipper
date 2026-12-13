@@ -1,4 +1,3 @@
-
 import { useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 
@@ -22,6 +21,9 @@ export type EditableClip = {
   hashtags: string[];
   start: number;
   end: number;
+  /** Intervalul generat inițial (din backend); editorul doar taie în el. */
+  originalStart?: number;
+  originalEnd?: number;
   videoUrl?: string;
   sourceUrl?: string;
   thumbUrl?: string;
@@ -35,161 +37,198 @@ type Props = {
   onSave: (clip: EditableClip) => Promise<void>;
 };
 
-// Aceleași limite ca backend-ul (app/api/clips.py: MIN/MAX_CLIP_DURATION_S).
+// Aceeași limită ca backend-ul (app/api/clips.py: MIN_CLIP_DURATION_S).
 const MIN_CLIP_S = 5;
-const MAX_CLIP_S = 90;
+// Sub atât, două momente sunt considerate egale (rotunjiri float).
+const EPS_S = 0.05;
+
+type DragMode = "playhead" | "start" | "end";
 
 function clamp(value: number, low: number, high: number) {
   return Math.max(low, Math.min(high, value));
 }
 
-type DragMode = { type: "playhead" } | { type: "start" } | { type: "end" };
+/** Timp relativ la clip: 0:03.4 */
+function formatClipTime(seconds: number) {
+  const safe = Math.max(0, seconds);
+  const minutes = Math.floor(safe / 60);
+  const rest = safe - minutes * 60;
+  return `${minutes}:${rest.toFixed(1).padStart(4, "0")}`;
+}
+
+// Hașură pentru zonele tăiate.
+const CUT_STYLE = {
+  backgroundColor: "rgba(20, 21, 26, 0.85)",
+  backgroundImage:
+    "repeating-linear-gradient(45deg, rgba(255,255,255,0.10) 0 6px, transparent 6px 12px)",
+};
 
 export default function ClipEditor({ clip, onClose, onSave }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
   const lastUiUpdateRef = useRef(0);
-  const timelineRef = useRef<HTMLDivElement>(null);
-  const previewRef = useRef<HTMLDivElement>(null);
+  // Diferența dintre mâner și pointer la apucare, ca mânerul să nu sară.
+  const grabOffsetRef = useRef(0);
 
-  const [edited, setEdited] = useState<EditableClip>(() => ({
-    ...clip,
-    hashtags: [...clip.hashtags],
-    subtitleCues: clip.subtitleCues.map((cue) => ({ ...cue })),
-  }));
+  // Capetele clipului generat, fixate la deschiderea editorului.
+  const [original] = useState(() => {
+    const start = clip.originalStart ?? clip.start;
+    const end = clip.originalEnd ?? clip.end;
+    return end - start >= MIN_CLIP_S ? { start, end } : { start: clip.start, end: clip.end };
+  });
+  const span = Math.max(original.end - original.start, 0.001);
 
-  // null până se încarcă metadatele video-ului (durata episodului).
-  const [videoDuration, setVideoDuration] = useState<number | null>(null);
-  const [currentTime, setCurrentTime] = useState(clip.start);
+  const [edited, setEdited] = useState<EditableClip>(() => {
+    // Un clip prelungit cu editorul vechi e adus înapoi în intervalul original.
+    let start = clamp(clip.start, original.start, original.end);
+    let end = clamp(clip.end, original.start, original.end);
+    if (end - start < MIN_CLIP_S) {
+      start = original.start;
+      end = original.end;
+    }
+    return {
+      ...clip,
+      start,
+      end,
+      hashtags: [...clip.hashtags],
+      subtitleCues: clip.subtitleCues.map((cue) => ({ ...cue })),
+    };
+  });
+
+  const [currentTime, setCurrentTime] = useState(edited.start);
   const [dragMode, setDragMode] = useState<DragMode | null>(null);
   const [playing, setPlaying] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
 
-  const duration = Math.max(videoDuration ?? 60, edited.end, 1);
-  // Limita superioară pentru sfârșit: durata episodului, dacă e cunoscută.
-  const episodeEnd = videoDuration ?? Number.POSITIVE_INFINITY;
-  const clipDuration = edited.end - edited.start;
-  const originalDuration = clip.end - clip.start;
+  // Proxy-ul episodului are timpi absoluți; un mp4 randat începe la clip.start.
+  const videoOffset = clip.sourceUrl ? 0 : clip.start;
 
-  const trimError =
-    edited.start < 0
-      ? "Începutul nu poate fi înainte de 0 s."
-      : edited.end > episodeEnd + 0.05
-        ? "Sfârșitul depășește durata episodului."
-        : clipDuration < MIN_CLIP_S - 0.001
-          ? `Clipul trebuie să aibă cel puțin ${MIN_CLIP_S} s.`
-          : clipDuration > MAX_CLIP_S + 0.001
-            ? `Clipul poate avea cel mult ${MAX_CLIP_S} s.`
-            : "";
+  const cutStart = edited.start - original.start;
+  const cutEnd = original.end - edited.end;
+  const newDuration = edited.end - edited.start;
 
-  // Validitatea butoanelor „Setează ... aici” la poziția curentă.
-  const canSetStart =
-    currentTime >= 0 &&
-    edited.end - currentTime >= MIN_CLIP_S &&
-    edited.end - currentTime <= MAX_CLIP_S;
-  const canSetEnd =
-    currentTime <= episodeEnd &&
-    currentTime - edited.start >= MIN_CLIP_S &&
-    currentTime - edited.start <= MAX_CLIP_S;
+  const atOriginal =
+    Math.abs(cutStart) < EPS_S && Math.abs(cutEnd) < EPS_S;
+  const dirty =
+    Math.abs(edited.start - clip.start) >= EPS_S ||
+    Math.abs(edited.end - clip.end) >= EPS_S ||
+    edited.hook !== clip.hook ||
+    edited.caption !== clip.caption;
 
-  function updateField<K extends keyof EditableClip>(
-    field: K,
-    value: EditableClip[K]
-  ) {
-    setEdited((previous) => ({
-      ...previous,
-      [field]: value,
-    }));
+  function seekVideo(time: number) {
+    if (videoRef.current) {
+      videoRef.current.currentTime = Math.max(0, time - videoOffset);
+    }
+    setCurrentTime(time);
   }
 
-  function seekTo(time: number) {
-    const safeTime = Math.max(0, Math.min(duration, time));
+  function timeFromPointer(clientX: number) {
+    const rect = trackRef.current?.getBoundingClientRect();
+    if (!rect || rect.width === 0) return edited.start;
+    const ratio = clamp((clientX - rect.left) / rect.width, 0, 1);
+    return original.start + ratio * span;
+  }
 
-    if (videoRef.current) {
-      videoRef.current.currentTime = safeTime;
+  function applyDrag(mode: DragMode, time: number) {
+    if (mode === "start") {
+      const start = clamp(time, original.start, edited.end - MIN_CLIP_S);
+      setEdited((previous) => ({ ...previous, start }));
+      seekVideo(start);
+      return;
     }
 
-    setCurrentTime(safeTime);
+    if (mode === "end") {
+      const end = clamp(time, edited.start + MIN_CLIP_S, original.end);
+      setEdited((previous) => ({ ...previous, end }));
+      // Ultimul cadru păstrat, nu primul tăiat.
+      seekVideo(Math.max(edited.start, end - 0.04));
+      return;
+    }
+
+    seekVideo(clamp(time, edited.start, edited.end));
   }
 
-  function getTimeFromPointer(clientX: number) {
-    const rect = timelineRef.current?.getBoundingClientRect();
-
-    if (!rect) return 0;
-
-    const percentage = Math.max(
-      0,
-      Math.min(1, (clientX - rect.left) / rect.width)
-    );
-
-    return percentage * duration;
-  }
-
-  function beginDrag(event: ReactPointerEvent, mode: DragMode) {
+  function beginDrag(event: ReactPointerEvent<HTMLElement>, mode: DragMode) {
     event.preventDefault();
     event.stopPropagation();
+    event.currentTarget.setPointerCapture?.(event.pointerId);
 
-    const target = event.currentTarget as HTMLElement;
+    const pointerTime = timeFromPointer(event.clientX);
 
-    if (target.setPointerCapture) {
-      target.setPointerCapture(event.pointerId);
+    if (mode === "playhead") {
+      grabOffsetRef.current = 0;
+      applyDrag(mode, pointerTime);
+    } else {
+      videoRef.current?.pause();
+      const handleTime = mode === "start" ? edited.start : edited.end;
+      grabOffsetRef.current = handleTime - pointerTime;
+      seekVideo(mode === "start" ? edited.start : Math.max(edited.start, edited.end - 0.04));
     }
 
     setDragMode(mode);
   }
 
-  function handleTimelineMove(event: ReactPointerEvent<HTMLDivElement>) {
+  function handlePointerMove(event: ReactPointerEvent<HTMLElement>) {
     if (!dragMode) return;
+    applyDrag(dragMode, timeFromPointer(event.clientX) + grabOffsetRef.current);
+  }
 
-    const time = getTimeFromPointer(event.clientX);
+  function endDrag() {
+    setDragMode(null);
+  }
 
-    if (dragMode.type === "playhead") {
-      seekTo(time);
+  function togglePlayback() {
+    const video = videoRef.current;
+    if (!video) return;
+
+    if (video.paused) {
+      const now = video.currentTime + videoOffset;
+      if (now < edited.start - EPS_S || now >= edited.end - EPS_S) {
+        seekVideo(edited.start);
+      }
+      video.play().catch(() => {});
+    } else {
+      video.pause();
+    }
+  }
+
+  function handleVideoTimeUpdate() {
+    const video = videoRef.current;
+    if (!video) return;
+
+    const now = video.currentTime + videoOffset;
+
+    // Redă doar intervalul păstrat: la sfârșit, oprește și revine la început.
+    if (!video.paused && now >= edited.end) {
+      video.pause();
+      seekVideo(edited.start);
+      lastUiUpdateRef.current = 0;
       return;
     }
 
-    if (dragMode.type === "start") {
-      updateField(
-        "start",
-        clamp(
-          time,
-          Math.max(0, edited.end - MAX_CLIP_S),
-          Math.max(0, edited.end - MIN_CLIP_S)
-        )
-      );
-      return;
-    }
-
-    if (dragMode.type === "end") {
-      updateField(
-        "end",
-        clamp(
-          time,
-          edited.start + MIN_CLIP_S,
-          Math.min(episodeEnd, duration, edited.start + MAX_CLIP_S)
-        )
-      );
+    if (Math.abs(now - lastUiUpdateRef.current) >= 0.1) {
+      lastUiUpdateRef.current = now;
+      setCurrentTime(now);
     }
   }
 
-  function playerTime() {
-    return videoRef.current?.currentTime ?? currentTime;
+  function handleVideoLoaded() {
+    seekVideo(edited.start);
   }
 
-  function setStartHere() {
-    const time = Math.round(playerTime() * 10) / 10;
-    if (edited.end - time < MIN_CLIP_S || edited.end - time > MAX_CLIP_S || time < 0) return;
-    updateField("start", time);
-  }
-
-  function setEndHere() {
-    const time = Math.round(playerTime() * 10) / 10;
-    if (time - edited.start < MIN_CLIP_S || time - edited.start > MAX_CLIP_S || time > episodeEnd) return;
-    updateField("end", time);
+  function reset() {
+    videoRef.current?.pause();
+    setEdited((previous) => ({
+      ...previous,
+      start: original.start,
+      end: original.end,
+    }));
+    seekVideo(original.start);
   }
 
   async function handleSave() {
-    if (trimError || saving) return;
+    if (!dirty || saving) return;
 
     setSaving(true);
     setSaveError("");
@@ -205,63 +244,10 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
     }
   }
 
-  function togglePlayback() {
-    const video = videoRef.current;
-
-    if (!video) return;
-
-    if (video.paused) {
-      if (
-        video.currentTime < edited.start ||
-        video.currentTime >= edited.end
-      ) {
-        video.currentTime = edited.start;
-      }
-
-      video.play().catch(() => {});
-    } else {
-      video.pause();
-    }
-  }
-
-  function handleVideoTimeUpdate() {
-    const video = videoRef.current;
-
-    if (!video) return;
-
-    if (!video.paused && video.currentTime >= edited.end) {
-      video.pause();
-      video.currentTime = edited.start;
-      setPlaying(false);
-      setCurrentTime(edited.start);
-      lastUiUpdateRef.current = 0;
-      return;
-    }
-
-    const now = video.currentTime;
-
-    if (Math.abs(now - lastUiUpdateRef.current) >= 0.15) {
-      lastUiUpdateRef.current = now;
-      setCurrentTime(now);
-    }
-  }
-
-  function handleVideoLoaded() {
-    const video = videoRef.current;
-
-    if (!video) return;
-
-    if (Number.isFinite(video.duration)) {
-      setVideoDuration(video.duration);
-    }
-
-    video.currentTime = edited.start;
-    setCurrentTime(edited.start);
-  }
-
-  const playheadPosition = (currentTime / duration) * 100;
-  const clipLeft = (edited.start / duration) * 100;
-  const clipWidth = ((edited.end - edited.start) / duration) * 100;
+  const pct = (time: number) => ((time - original.start) / span) * 100;
+  const startPct = pct(edited.start);
+  const endPct = pct(edited.end);
+  const playheadPct = clamp(pct(currentTime), 0, 100);
 
   return (
     <div
@@ -297,10 +283,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
           {/* STÂNGA: Previzualizare video */}
           <section className="flex min-w-0 flex-1 items-center justify-center overflow-y-auto bg-[#0b0c0f] p-4">
             <div className="flex flex-col items-center">
-              <div
-                ref={previewRef}
-                className="relative h-[min(60vh,760px)] aspect-[9/16] shrink-0 overflow-hidden rounded-xl bg-black"
-              >
+              <div className="relative h-[min(60vh,760px)] aspect-[9/16] shrink-0 overflow-hidden rounded-xl bg-black">
                 <video
                   ref={videoRef}
                   src={edited.sourceUrl ?? edited.videoUrl ?? undefined}
@@ -323,8 +306,9 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                   {playing ? "Pauză" : "Redare"}
                 </button>
 
-                <span className="font-mono text-xs text-gray-400">
-                  {currentTime.toFixed(1)}s / {duration.toFixed(1)}s
+                <span className="font-mono text-sm text-gray-300">
+                  {formatClipTime(currentTime - original.start)} /{" "}
+                  {formatClipTime(span)}
                 </span>
               </div>
             </div>
@@ -336,151 +320,101 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
             <section className="shrink-0 border-b border-white/10 bg-[#101115] px-4 py-4">
               <div className="mb-4">
                 <h3 className="text-sm font-semibold text-white">
-                  Cronologie
+                  Tăiere clip
                 </h3>
 
                 <p className="mt-1 text-xs text-gray-500">
-                  Trage marginile sau folosește butoanele de mai jos, la
-                  poziția curentă a playerului.
+                  Trage mânerele din stânga și din dreapta ca să tai de la
+                  început sau de la final. Zona hașurată se elimină.
                 </p>
               </div>
 
-              <div className="mb-2 flex justify-between text-xs text-gray-500">
-                <span>0s</span>
-                <span>{(duration * 0.25).toFixed(0)}s</span>
-                <span>{(duration * 0.5).toFixed(0)}s</span>
-                <span>{(duration * 0.75).toFixed(0)}s</span>
-                <span>{duration.toFixed(0)}s</span>
-              </div>
-
               <div
-                ref={timelineRef}
-                onPointerMove={handleTimelineMove}
-                onPointerUp={() => setDragMode(null)}
-                onPointerCancel={() => setDragMode(null)}
-                className="relative touch-none select-none space-y-3 pb-2"
+                ref={trackRef}
+                onPointerDown={(event) => beginDrag(event, "playhead")}
+                onPointerMove={handlePointerMove}
+                onPointerUp={endDrag}
+                onPointerCancel={endDrag}
+                className="relative h-14 cursor-pointer touch-none select-none overflow-hidden rounded-lg border border-white/10"
               >
-                {/* Pista video */}
+                {/* Zona tăiată de la început */}
                 <div
-                  className="relative h-12 cursor-crosshair rounded-lg border border-white/10 bg-[#24252c]"
-                  onPointerDown={(event) => {
-                    const time = getTimeFromPointer(event.clientX);
-                    seekTo(time);
-                    beginDrag(event, { type: "playhead" });
-                  }}
+                  className="absolute inset-y-0 left-0"
+                  style={{ ...CUT_STYLE, width: `${startPct}%` }}
+                />
+
+                {/* Zona păstrată */}
+                <div
+                  className="absolute inset-y-0 border-y-2 border-violet-400 bg-violet-500/35"
+                  style={{ left: `${startPct}%`, width: `${endPct - startPct}%` }}
+                />
+
+                {/* Zona tăiată de la final */}
+                <div
+                  className="absolute inset-y-0 right-0"
+                  style={{ ...CUT_STYLE, left: `${endPct}%` }}
+                />
+
+                {/* Mâner început: stă în interiorul zonei păstrate, nu iese din bară */}
+                <div
+                  onPointerDown={(event) => beginDrag(event, "start")}
+                  className={`absolute inset-y-0 z-20 flex w-4 cursor-ew-resize items-center justify-center rounded-l-md ${
+                    dragMode === "start" ? "bg-violet-300" : "bg-violet-400 hover:bg-violet-300"
+                  }`}
+                  style={{ left: `${startPct}%` }}
+                  title="Trage ca să tai de la început"
                 >
-                  <div
-                    className="absolute inset-y-0 left-0 rounded-l-lg bg-black/55"
-                    style={{ width: `${clipLeft}%` }}
-                  />
-
-                  <div
-                    className="absolute inset-y-0 right-0 rounded-r-lg bg-black/55"
-                    style={{ left: `${clipLeft + clipWidth}%` }}
-                  />
-
-                  <div
-                    className="absolute inset-y-0 rounded border-2 border-violet-400 bg-violet-500/20"
-                    style={{
-                      left: `${clipLeft}%`,
-                      width: `${clipWidth}%`,
-                    }}
-                  >
-                    <div className="absolute inset-0 flex items-center justify-center overflow-hidden text-xs font-semibold text-violet-200">
-                      CLIP VIDEO
-                    </div>
-                  </div>
-
-                  {/* Mâner început clip */}
-                  <div
-                    onPointerDown={(event) =>
-                      beginDrag(event, { type: "start" })
-                    }
-                    className="absolute inset-y-0 z-20 w-3 cursor-ew-resize rounded-l bg-violet-400"
-                    style={{ left: `calc(${clipLeft}% - 5px)` }}
-                    title="Trage pentru a modifica începutul clipului"
-                  />
-
-                  {/* Mâner sfârșit clip */}
-                  <div
-                    onPointerDown={(event) =>
-                      beginDrag(event, { type: "end" })
-                    }
-                    className="absolute inset-y-0 z-20 w-3 cursor-ew-resize rounded-r bg-violet-400"
-                    style={{
-                      left: `calc(${clipLeft + clipWidth}% - 7px)`,
-                    }}
-                    title="Trage pentru a modifica sfârșitul clipului"
-                  />
+                  <span className="h-6 w-0.5 rounded bg-violet-900/70" />
                 </div>
 
-                {/* Indicator poziție curentă */}
+                {/* Mâner sfârșit */}
                 <div
-                  className="pointer-events-none absolute bottom-0 top-0 z-30 w-px bg-white"
-                  style={{ left: `${playheadPosition}%` }}
+                  onPointerDown={(event) => beginDrag(event, "end")}
+                  className={`absolute inset-y-0 z-20 flex w-4 -translate-x-full cursor-ew-resize items-center justify-center rounded-r-md ${
+                    dragMode === "end" ? "bg-violet-300" : "bg-violet-400 hover:bg-violet-300"
+                  }`}
+                  style={{ left: `${endPct}%` }}
+                  title="Trage ca să tai de la final"
                 >
-                  <div className="absolute -left-[4px] top-0 h-2 w-2 rounded-full bg-white" />
+                  <span className="h-6 w-0.5 rounded bg-violet-900/70" />
                 </div>
+
+                {/* Poziția curentă a playerului */}
+                <div
+                  className="pointer-events-none absolute inset-y-0 z-30 w-0.5 bg-white"
+                  style={{ left: `${playheadPct}%` }}
+                />
               </div>
 
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <button
-                  onClick={setStartHere}
-                  disabled={!canSetStart}
-                  title={
-                    canSetStart
-                      ? undefined
-                      : `Începutul trebuie să fie cu ${MIN_CLIP_S}–${MAX_CLIP_S} s înainte de sfârșit`
-                  }
-                  className="rounded-lg border border-violet-500/40 px-3 py-2 text-sm font-semibold text-violet-200 hover:bg-violet-500/10 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  Setează început aici
-                </button>
-
-                <button
-                  onClick={setEndHere}
-                  disabled={!canSetEnd}
-                  title={
-                    canSetEnd
-                      ? undefined
-                      : `Sfârșitul trebuie să fie cu ${MIN_CLIP_S}–${MAX_CLIP_S} s după început, în episod`
-                  }
-                  className="rounded-lg border border-violet-500/40 px-3 py-2 text-sm font-semibold text-violet-200 hover:bg-violet-500/10 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  Setează sfârșit aici
-                </button>
-
-                <span className="font-mono text-xs text-gray-400">
-                  poziție: {currentTime.toFixed(1)}s
-                </span>
+              <div className="mt-1 flex justify-between font-mono text-xs text-gray-500">
+                <span>{formatClipTime(0)}</span>
+                <span>{formatClipTime(span)}</span>
               </div>
 
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm">
-                <span className="font-mono text-gray-300">
-                  {edited.start.toFixed(1)}s – {edited.end.toFixed(1)}s
+              <p className="mt-3 text-sm text-gray-300">
+                Taie{" "}
+                <span className="font-semibold text-white">
+                  {cutStart.toFixed(1)} s
+                </span>{" "}
+                de la început ·{" "}
+                <span className="font-semibold text-white">
+                  {cutEnd.toFixed(1)} s
+                </span>{" "}
+                de la final · Durată nouă{" "}
+                <span className="font-semibold text-violet-200">
+                  {newDuration.toFixed(1)} s
                 </span>
-
-                <span className="text-gray-300">
-                  Durată:{" "}
-                  <span className="font-semibold text-white">
-                    {clipDuration.toFixed(1)}s
-                  </span>
-                  {Math.abs(clipDuration - originalDuration) >= 0.05 && (
-                    <span className="text-gray-500">
-                      {" "}(inițial {originalDuration.toFixed(1)}s)
-                    </span>
-                  )}
-                </span>
-              </div>
-
-              <p className="mt-1 text-xs text-gray-500">
-                Linia albă = poziția curentă · durată permisă {MIN_CLIP_S}–
-                {MAX_CLIP_S} s
               </p>
 
-              {trimError && (
-                <p className="mt-2 text-sm text-amber-300">{trimError}</p>
-              )}
+              <div className="mt-3">
+                <button
+                  onClick={reset}
+                  disabled={atOriginal}
+                  className="rounded-lg border border-white/15 px-3 py-1.5 text-sm text-gray-300 hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Resetează
+                </button>
+              </div>
             </section>
 
             {/* PANOU DE EDITARE */}
@@ -496,7 +430,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                   <input
                     value={edited.hook}
                     onChange={(event) =>
-                      updateField("hook", event.target.value)
+                      setEdited((previous) => ({ ...previous, hook: event.target.value }))
                     }
                     className="mt-2 w-full rounded-lg border border-white/10 bg-[#25262d] p-3 text-sm text-white"
                   />
@@ -509,7 +443,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                     rows={4}
                     value={edited.caption}
                     onChange={(event) =>
-                      updateField("caption", event.target.value)
+                      setEdited((previous) => ({ ...previous, caption: event.target.value }))
                     }
                     className="mt-2 w-full rounded-lg border border-white/10 bg-[#25262d] p-3 text-sm text-white"
                   />
@@ -526,7 +460,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
           >
             {saveError
               ? `Nu am putut salva: ${saveError}`
-              : "La salvare, dacă s-au schimbat capetele, clipul se re-randează."}
+              : "La salvare, clipul tăiat se re-randează."}
           </span>
 
           <div className="flex gap-2">
@@ -539,7 +473,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
 
             <button
               onClick={handleSave}
-              disabled={Boolean(trimError) || saving}
+              disabled={!dirty || saving}
               className="rounded-lg bg-violet-600 px-5 py-2 text-sm font-semibold text-white hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {saving ? "Se salvează…" : "Salvează modificările"}
