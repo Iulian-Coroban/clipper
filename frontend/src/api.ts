@@ -41,6 +41,9 @@ export type ApiClip = {
   video_url?: string | null;
   thumb_url?: string | null;
   source_url?: string | null;
+  /** Intervalul generat inițial; null dacă backend-ul nu-l poate calcula. */
+  original_start?: number | null;
+  original_end?: number | null;
 };
 
 export type Transcript = {
@@ -115,14 +118,37 @@ export function getJobTranscript(
 export function updateClip(
   clipId: string,
   patch: ClipPatch
-): Promise<unknown> {
-  return request(`/clips/${encodeURIComponent(clipId)}`, {
+): Promise<ApiClip> {
+  return request<ApiClip>(`/clips/${encodeURIComponent(clipId)}`, {
     method: "PATCH",
     headers: {
       "Content-Type": "application/json",
     },
     body: JSON.stringify(patch),
   });
+}
+
+/**
+ * Amprenta fișierului media (ETag / Last-Modified), fără să-l descarce.
+ * Render-ul scrie clipul într-un .tmp și îl mută atomic peste cel vechi,
+ * deci amprenta se schimbă abia când clipul nou e complet. null = lipsește.
+ */
+export async function mediaFingerprint(
+  url: string
+): Promise<string | null> {
+  const bare = url.split("?")[0];
+  const response = await fetch(`${bare}?probe=${Date.now()}`, {
+    method: "HEAD",
+    cache: "no-store",
+  });
+
+  if (!response.ok) return null;
+
+  return (
+    response.headers.get("etag") ??
+    response.headers.get("last-modified") ??
+    response.headers.get("content-length")
+  );
 }
 
 export function resolveMediaUrl(

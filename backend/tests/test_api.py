@@ -527,3 +527,65 @@ def test_list_jobs_keeps_stale_done_job(api) -> None:
 
     ids = [j["id"] for j in client.get("/api/jobs").json()["jobs"]]
     assert ids == ["finished"]
+
+
+def _write_segments(settings: Settings, job_id: str) -> None:
+    # S1+S2 cu padding-ul din refine (0.25 s / 0.4 s) => interval original 10.0–30.0.
+    job_dir = Path(settings.data_dir) / "jobs" / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    segments = {
+        "segments": [
+            {"id": "S1", "start": 10.25, "end": 20.0, "text": "a"},
+            {"id": "S2", "start": 20.0, "end": 29.6, "text": "b"},
+        ]
+    }
+    (job_dir / "segments.json").write_text(json.dumps(segments), encoding="utf-8")
+
+
+def test_get_job_clips_exposes_original_bounds(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "job1")
+    _add_clip("job1", "c1", start=13.0, end=27.0)
+    _write_segments(settings, "job1")
+
+    clip = client.get("/api/jobs/job1/clips").json()["clips"][0]
+    assert clip["original_start"] == pytest.approx(10.0)
+    assert clip["original_end"] == pytest.approx(30.0)
+
+
+def test_get_job_clips_original_bounds_none_without_segments(api) -> None:
+    client, settings, _ = api
+    _add_job(settings, "job1")
+    _add_clip("job1", "c1")
+
+    clip = client.get("/api/jobs/job1/clips").json()["clips"][0]
+    assert clip["original_start"] is None
+    assert clip["original_end"] is None
+
+
+def test_patch_clip_allows_trim_inside_original(api) -> None:
+    client, settings, fake_queue = api
+    _add_job(settings, "job1")
+    _add_clip("job1", "c1", start=10.0, end=30.0)
+    _write_segments(settings, "job1")
+
+    resp = client.patch("/api/clips/job1_c1", json={"start": 13.0, "end": 27.0})
+    assert resp.status_code == 200
+    assert len(fake_queue.calls) == 1
+
+    # Și înapoi la capetele originale (Resetează), după o tăiere anterioară.
+    resp = client.patch("/api/clips/job1_c1", json={"start": 10.0, "end": 30.0})
+    assert resp.status_code == 200
+
+
+@pytest.mark.parametrize("start,end", [(9.0, 25.0), (12.0, 31.0), (5.0, 35.0)])
+def test_patch_clip_rejects_extension_outside_original(api, start, end) -> None:
+    client, settings, fake_queue = api
+    _add_job(settings, "job1")
+    _add_clip("job1", "c1", start=10.0, end=30.0)
+    _write_segments(settings, "job1")
+
+    resp = client.patch("/api/clips/job1_c1", json={"start": start, "end": end})
+    assert resp.status_code == 400
+    assert "intervalul original" in resp.json()["detail"]
+    assert fake_queue.calls == []
