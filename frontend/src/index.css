@@ -10,8 +10,15 @@
 html {
   background: #101114;
   /* Scară generală mai mare pentru prezentare pe proiector (16px -> 18px);
-     toate clasele Tailwind bazate pe rem (text-*, spacing) cresc proporțional. */
-  font-size: 18px;
+     toate clasele Tailwind bazate pe rem (text-*, spacing) cresc proporțional.
+     --ui-scale: 1.125 = modul proiector (implicit); 1 = mod normal, pentru
+     laptop (comutatorul din colț, salvat în localStorage, vezi uiScale.ts). */
+  --ui-scale: 1.125;
+  font-size: calc(16px * var(--ui-scale));
+}
+
+html[data-ui-scale="normal"] {
+  --ui-scale: 1;
 }
 
 body {

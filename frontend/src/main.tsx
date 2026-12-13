@@ -6,6 +6,9 @@ import "./index.css";
 import Upload from "./pages/Upload";
 import Processing from "./pages/Processing";
 import Results from "./pages/Results";
+import { initUiScale, UiScaleToggle } from "./uiScale";
+
+initUiScale();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
@@ -16,6 +19,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
         <Route path="/results" element={<Results />} />
         <Route path="/jobs/:jobId" element={<Results />} />
       </Routes>
+      <UiScaleToggle />
     </BrowserRouter>
   </React.StrictMode>
 );
