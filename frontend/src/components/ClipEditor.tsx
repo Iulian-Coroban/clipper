@@ -193,7 +193,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
         {/* Bara de sus */}
         <header className="flex items-center justify-between border-b border-white/10 px-5 py-3">
           <div>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-violet-400">
+            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-violet-400">
               CLIPPER / EDITOR
             </p>
 
@@ -213,11 +213,11 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
         {/* Previzualizare, cronologie și panou de editare */}
         <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
           {/* STÂNGA: Previzualizare video */}
-          <section className="flex min-w-0 flex-1 items-center justify-center bg-[#0b0c0f] p-4">
+          <section className="flex min-w-0 flex-1 items-center justify-center overflow-y-auto bg-[#0b0c0f] p-4">
             <div className="flex flex-col items-center">
               <div
                 ref={previewRef}
-                className="relative h-[min(72vh,760px)] aspect-[9/16] shrink-0 overflow-hidden rounded-xl bg-black"
+                className="relative h-[min(60vh,760px)] aspect-[9/16] shrink-0 overflow-hidden rounded-xl bg-black"
               >
                 <video
                   ref={videoRef}
@@ -257,12 +257,12 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                   Cronologie
                 </h3>
 
-                <p className="mt-1 text-[11px] text-gray-500">
+                <p className="mt-1 text-xs text-gray-500">
                   Trage marginile pentru a ajusta clipul.
                 </p>
               </div>
 
-              <div className="mb-2 flex justify-between text-[10px] text-gray-500">
+              <div className="mb-2 flex justify-between text-xs text-gray-500">
                 <span>0s</span>
                 <span>{(duration * 0.25).toFixed(0)}s</span>
                 <span>{(duration * 0.5).toFixed(0)}s</span>
@@ -303,7 +303,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                       width: `${clipWidth}%`,
                     }}
                   >
-                    <div className="absolute inset-0 flex items-center justify-center overflow-hidden text-[10px] font-semibold text-violet-200">
+                    <div className="absolute inset-0 flex items-center justify-center overflow-hidden text-xs font-semibold text-violet-200">
                       CLIP VIDEO
                     </div>
                   </div>
@@ -340,7 +340,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
                 </div>
               </div>
 
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-500">
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500">
                 <span>
                   Clip: {edited.start.toFixed(1)}s – {edited.end.toFixed(1)}s
                 </span>
@@ -387,7 +387,7 @@ export default function ClipEditor({ clip, onClose, onSave }: Props) {
 
         {/* Bara de jos */}
         <footer className="flex items-center justify-between border-t border-white/10 px-5 py-3">
-          <span className="text-[11px] text-gray-500">
+          <span className="text-xs text-gray-500">
             Modificările clipului se salvează în backend.
           </span>
 
